@@ -18,7 +18,7 @@ class BashGuard(unittest.TestCase):
         for command in cases:
             with self.subTest(command=command):
                 hook_input = json.dumps({"tool_input": {"command": command, "run_in_background": background}})
-                run = subprocess.run(["systemd-run", "--user", "--pipe", "--wait", "--quiet", f"-pMemoryMax={cap}",
+                run = subprocess.run(["systemd-run", "--user", "--pipe", "--wait", "--quiet", "--collect", f"-pMemoryMax={cap}",
                                       *(f"-E{k}={v}" for k, v in env.items()), sys.executable, "-I", HOOK],
                                      input=hook_input, text=True, capture_output=True)
                 self.assertEqual(run.returncode, want, run.stderr)
