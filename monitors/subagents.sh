@@ -7,7 +7,7 @@
 # and its transcript is ~/.claude/projects/**/agent-<agentId>.jsonl.
 # stall: seconds a tool call or a silent model turn may run before it is reported (p99 of 4.7k measured gaps: ~180s).
 # digest: seconds between progress summaries per subagent active within that window.
-# maxbudget: minutes allowed to a subagent whose prompt states no `Budget: <N> min` (hooks/subagent-launch.sh refuses such launches).
+# maxbudget: minutes allowed to a subagent whose prompt states no `Budget: <N> min` (hooks/require-subagent-model.sh refuses such launches).
 stall=180 digest=600 maxbudget=20
 state=${1:?usage: subagents.sh <statedir>}
 die() { echo "subagent watchdog stopped: $*"; exit 1; }

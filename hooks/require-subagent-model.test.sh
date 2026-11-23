@@ -1,6 +1,6 @@
 #!/bin/sh
-# Self-check for subagent-launch.sh: sh hooks/subagent-launch.test.sh
-hook=$(dirname "$0")/subagent-launch.sh
+# Self-check for require-subagent-model.sh: sh hooks/require-subagent-model.test.sh
+hook=$(dirname "$0")/require-subagent-model.sh
 fail=0
 check() { # expected-exit tool_input-json
   printf '{"tool_input":%s}' "$2" | sh "$hook" 2>/dev/null
