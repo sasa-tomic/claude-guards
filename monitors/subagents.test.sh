@@ -45,6 +45,8 @@ M='{"description":"migrate","model":"sonnet"}'
   rec assistant 480 m2 "$(use t2 Bash 'make')"; bg 479 t2 bdone; touch "$t/tasks/bdone.output"; } |
   agent aheld '{"description":"serve","finished":true}'
 { rec user 5000 u0 '"go"'; rec assistant 490 m1 "$(use t1 Bash 'make')"; bg 489 t1 bdone; } | agent afinished '{"description":"x","finished":true}'
+{ rec user 700 u0 '"review Budget: 10 min"'; rec assistant 30 m1 "$(use t1 Read f)"; rec user 29 u1 "$(res t1)"; } | agent awarn "$M"
+{ rec user 700 u0 '"review Budget: 5 min"'; rec assistant 30 m1 "$(use t1 Read f)"; rec user 29 u1 "$(res t1)"; } | agent astop "$M"
 echo 'not json' | agent abroken "$M"
 : | agent abadmeta 'not json'
 touch "$t/tasks/bshell.output"
@@ -55,7 +57,10 @@ expect "digest" 'subagent aslowtool .*running 11m: 2 tool calls (Bash 2), 0 file
 expect "silent model turn, inherited model" 'subagent aquiet ("quiet", inherited model): no transcript activity for 28[0-9]s; last record: user ok' "$out"
 expect "nested agent names its parent" 'subagent anested ("leaf", haiku, spawned by subagent aorch): tool call Read running' "$out"
 reject "fresh agent is quiet" 'abusy' "$out"
-reject "no digest without recent activity" 'astale .*running' "$out"
+expect "at its budget" 'subagent awarn .*running 11m, at its budget of 10 min: SendMessage it to report within 2 tool calls' "$out"
+expect "5 min past its budget" 'subagent astop .*running 11m, 5 min past its budget of 5 min: TaskStop it now' "$out"
+reject "no budget stated: within the 20-min default" 'aslowtool .*budget' "$out"
+reject "no digest without recent activity" 'astale .*running [0-9]*m:' "$out"
 reject "idle agent (turn ended) is quiet" 'aend' "$out"
 reject "finished agent whose background tasks ended" 'afinished' "$out"
 expect "finished agent holding a running background task" 'subagent aheld: finished its work but its background task bserve still runs and keeps it alive: python3 -m http.server; transcript .*agent-aheld.jsonl' "$out"

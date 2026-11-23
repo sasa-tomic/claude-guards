@@ -7,7 +7,8 @@
 # and its transcript is ~/.claude/projects/**/agent-<agentId>.jsonl.
 # stall: seconds a tool call or a silent model turn may run before it is reported (p99 of 4.7k measured gaps: ~180s).
 # digest: seconds between progress summaries per subagent active within that window.
-stall=180 digest=600
+# maxbudget: minutes allowed to a subagent whose prompt states no `Budget: <N> min` (hooks/subagent-launch.sh refuses such launches).
+stall=180 digest=600 maxbudget=20
 state=${1:?usage: subagents.sh <statedir>}
 die() { echo "subagent watchdog stopped: $*"; exit 1; }
 [ -n "$CLAUDE_PID" ] || die "CLAUDE_PID is unset; it must run as a Claude Code plugin monitor"
@@ -45,7 +46,7 @@ EOT
     continue
   fi
   who=$m
-  report=$(jq -r -s --argjson now "$(date +%s)" --argjson stall $stall --argjson digest $digest '
+  report=$(jq -r -s --argjson now "$(date +%s)" --argjson stall $stall --argjson digest $digest --argjson maxbudget $maxbudget '
     def ts: .timestamp[0:19] + "Z" | fromdate;
     def cmd: (.input.command // .input.file_path // .input.pattern // .input.description // "") | tostring | gsub("\\s+"; " ")[0:150];
     [.[] | select(.type == "assistant" or .type == "user")] as $r
@@ -60,6 +61,11 @@ EOT
       elif $now - $last >= $stall then
         "quiet-\($last)\tno transcript activity for \($now - $last)s; last record: \($r[-1] | .type) \($r[-1].message.content | if type == "string" then . else map(.text // .content // .thinking // .name // "" | tostring) | join(" ") end | gsub("\\s+"; " ")[0:150])"
       else empty end,
+      (($r[0].message.content | if type == "string" then . else map(.text // "" | tostring) | join(" ") end
+        | capture("Budget: (?<n>[0-9]+) min").n // $maxbudget | tonumber) as $b | (($now - $start) / 60 | floor) as $m
+        | if $m >= $b + 5 then "overrun-stop\trunning \($m)m, 5 min past its budget of \($b) min: TaskStop it now and relaunch with a narrower brief"
+          elif $m >= $b then "overrun-warn\trunning \($m)m, at its budget of \($b) min: SendMessage it to report within 2 tool calls"
+          else empty end),
       ((($now - $start) / $digest | floor) as $k | select($k >= 1 and $now - $last < $digest) # a stalled agent is reported above, once
         | ([$r[] | select(.type == "assistant") | {key: .message.id, value: (.message.usage.output_tokens // 0)}] | from_entries | add // 0) as $tok
         | "digest-\($k)\trunning \(($now - $start) / 60 | floor)m: \($calls | length) tool calls (\($calls | group_by(.name) | map("\(.[0].name) \(length)") | join(", "))), \([$calls[] | select(.name | IN("Write", "Edit", "MultiEdit", "NotebookEdit"))] | length) file edits, \($tok) output tokens; last call \($calls | last | if . then "\($now - .t)s ago: \(.name) \(cmd)" else "none" end)")

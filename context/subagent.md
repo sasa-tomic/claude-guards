@@ -1,4 +1,4 @@
-Velocity (claude-guards): the orchestrator watches your transcript and stops you if you stall. Take the fastest path to the objective:
+Velocity (claude-guards): the orchestrator watches your transcript and stops you if you stall or pass the `Budget: <N> min` in your brief; report by then, partial if needed. Take the fastest path to the objective:
 - Act early: read only what the next step needs, then change something; report a blocker at once instead of exploring around it.
 - Keep turns short: decide and act; do not deliberate at length in one turn.
 - Test narrowly: run the tests that cover your change; a full suite at most once, at the end, when the brief requires it.
