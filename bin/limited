@@ -12,6 +12,8 @@
 #   -i DURATION  idle kill (default $LIMITED_IDLE or 0 = off): kill the job when its whole process tree used < CORES
 #                over the last DURATION, so a stalled job ends with exit 124 instead of waiting unseen.
 #   -c CORES     stall threshold of the idle kill and the cpu warning (default 0.05 cores)
+# At exit one stderr line "limited: done: exit RC after Ns, memory peak X of M GB (cmd)": the measured footprint for
+# sizing parallel jobs (peak sampled every LIMITED_SAMPLE_S; 0.0 for a job shorter than one sample).
 # Cpu warning: at the first sample, then every 3 samples, a stderr line "limited: cpu: ..." when over that span
 # the job used < CORES (stalled) or at least a quarter of the machine's cores sat idle (the job could use more).
 # Both kills stop the scope, print "limited: killed: <reason>" on stderr and exit 124. Sampling every
@@ -25,6 +27,9 @@
 # oversubscribed machine made 10 LightGBM trees take 42 s instead of 0.5 s. A caller's own value is kept.
 # Tests: bin/limited.test.sh
 set -euo pipefail
+# one { } group: bash parses it whole before running, so editing this file cannot break running jobs (2026-11-23:
+# an in-place edit killed a running replay with a syntax error).
+{
 state=${XDG_RUNTIME_DIR:?}/limited
 ncpu=$(grep -c '^cpu[0-9]' /proc/stat)
 total=$(awk '$1 == "MemTotal:" { print int($2 * 0.65 / 1048576) }' /proc/meminfo)
@@ -116,6 +121,7 @@ watch() {
     if (( d > 0 && warned != d && d - EPOCHSECONDS <= (rt / 2 < 600 ? rt / 2 : 600) )); then
       echo "limited: deadline in $(( d - EPOCHSECONDS ))s; extend it with: limited extend $pid DURATION ($cmd)" >&2; warned=$d
     fi
+    cat "$cg/memory.peak" > "$state/$unit.peak" 2>/dev/null || true # the scope is gone at exit: keep its last reading
     line=$(probe) || continue
     s+=("$line"); (( ${#s[@]} <= keep )) || s=("${s[@]: -$keep}")
     n0=$(( ${#s[@]} - 1 - iwin / sample ))
@@ -135,7 +141,7 @@ export OMP_WAIT_POLICY=${OMP_WAIT_POLICY:-PASSIVE}
 systemd-run --user --scope --quiet --collect --expand-environment=no --slice=claude-limited.slice --unit="$unit" \
   -p MemoryMax="${max}G" -p MemorySwapMax=0 -p OOMPolicy=kill -p CPUQuota=$(( (ncpu > 3 ? ncpu - 2 : 1) * 100 ))% \
   -p CPUWeight=50 -p TasksMax=2048 -- choom -n 1000 -- "$@" <&0 &
-job=$!
+job=$! t0=$EPOCHSECONDS
 echo "$job $EPOCHSECONDS $*" > "$state/$unit.info"
 trap 'kill -TERM $job 2>/dev/null' INT TERM HUP
 watch "$job" "$1" &
@@ -146,6 +152,9 @@ wait "$job" || rc=$?
 while kill -0 "$job" 2>/dev/null; do wait "$job" || rc=$?; done
 kill "$watcher" 2>/dev/null || true
 wait "$watcher" 2>/dev/null || true
+peak=$(cat "$state/$unit.peak" 2>/dev/null || echo 0)
+echo "limited: done: exit $rc after $(( EPOCHSECONDS - t0 ))s, memory peak $(awk -v b="$peak" 'BEGIN { printf "%.1f", b / 2^30 }') of ${max} GB ($1)" >&2
 if [[ -f $state/$unit.killed ]]; then echo "limited: killed: $(<"$state/$unit.killed") ($*)" >&2; rc=124; fi
-rm -f "$state/$unit".{deadline,info,killed}
+rm -f "$state/$unit".{deadline,info,killed,peak}
 exit "$rc"
+}

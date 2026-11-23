@@ -33,7 +33,7 @@ err=$("$L" -t 4s -i 0 -- sleep 60 2>&1 >/dev/null); rc=$?
 
 # a job ending before the first sample gets no warning at all
 err=$("$L" -- sleep 0.5 2>&1 >/dev/null)
-[[ -z $err ]] && ok "no warnings when short" || bad "no warnings when short" "err=$err"
+[[ $err != *"limited: cpu"* && $err != *"deadline"* && $err == "limited: done: exit 0 "* ]] && ok "no warnings when short" || bad "no warnings when short" "err=$err"
 
 # an idle (stalled) job is killed after the idle window, exit 124
 t0=$EPOCHSECONDS
@@ -45,7 +45,7 @@ dt=$(( EPOCHSECONDS - t0 ))
 err=$("$L" -i 2s -- timeout 5 sh -c 'while :; do :; done' 2>&1 >/dev/null); rc=$?
 [[ $rc -eq 124 && $err != *"limited: killed"* ]] && ok "busy job not idle" || bad "busy job not idle" "rc=$rc err=$err"
 err=$("$L" -- sh -c 'exit 7' 2>&1 >/dev/null); rc=$?
-[[ $rc -eq 7 && -z $err ]] && ok "exit code passthrough" || bad "exit code passthrough" "rc=$rc err=$err"
+[[ $rc -eq 7 && $err == "limited: done: exit 7 after "*"s, memory peak 0.0 of "*" GB (sh)" ]] && ok "exit code passthrough, done line" || bad "exit code passthrough, done line" "rc=$rc err=$err"
 
 # a raised floor kills a job that uses less than it
 err=$("$L" -i 3s -c 2 -- timeout 30 sh -c 'while :; do :; done' 2>&1 >/dev/null); rc=$?
@@ -94,4 +94,7 @@ for a in "-t soon" "-m x" "-m $((gb + 1))" "-i forever" "-c lots"; do
   [[ $rc -eq 2 ]] && ok "bad $a refused" || bad "bad $a refused" "rc=$rc"
 done
 
+# the done line reports the measured memory peak of a job that outlives a sample
+err=$("$L" -m 2 -- python3 -c "import time; b = bytearray(300 * 2**20); time.sleep(2.5)" 2>&1 >/dev/null)
+[[ $err =~ memory\ peak\ 0\.([3-9])\ of\ 2\ GB ]] && ok "memory peak" || bad "memory peak" "err=$err"
 exit $fail
