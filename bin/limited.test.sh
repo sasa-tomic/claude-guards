@@ -74,10 +74,16 @@ out=$("$L" -m 3 -- sh -c 'c=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup
 out=$(OMP_WAIT_POLICY=ACTIVE "$L" -- printenv OMP_WAIT_POLICY)
 [[ $out == ACTIVE ]] && ok "caller OMP_WAIT_POLICY kept" || bad "caller OMP_WAIT_POLICY kept" "out=$out"
 
+# ls drops the files of a job whose limited died without cleanup (98 of 99 state files were such leftovers, 2026-12-14)
+st=$XDG_RUNTIME_DIR/limited; sh -c true & dead=$!; wait $dead
+echo 0 > "$st/limited-$dead-0.deadline"; echo "$dead 0 gone" > "$st/limited-$dead-0.info"
+out=$("$L" ls); rc=$?
+[[ $rc -eq 0 && $out != *gone* && ! -e $st/limited-$dead-0.info ]] && ok "ls drops dead jobs" || bad "ls drops dead jobs" "rc=$rc out=$out"
+
 # ls lists a running job with its time left
 "$L" -t 1h -i 0 -- sleep 30 2>/dev/null & lp=$!
-sleep 2
-out=$("$L" ls); kill $lp; wait $lp 2>/dev/null
+for _ in $(seq 100); do out=$("$L" ls); [[ $out == *"sleep 30"* ]] && break; sleep 0.2; done # a loaded machine delays the start
+kill $lp; wait $lp 2>/dev/null
 [[ $out == *"sleep 30"* && $out == *"59m"* ]] && ok "ls" || bad "ls" "out=$out"
 
 # stdin reaches the job (a backgrounded job would get /dev/null)
@@ -94,7 +100,7 @@ for a in "-t soon" "-m x" "-m $((gb + 1))" "-i forever" "-c lots"; do
   [[ $rc -eq 2 ]] && ok "bad $a refused" || bad "bad $a refused" "rc=$rc"
 done
 
-# the done line reports the measured memory peak of a job that outlives a sample
-err=$("$L" -m 2 -- python3 -c "import time; b = bytearray(300 * 2**20); time.sleep(2.5)" 2>&1 >/dev/null)
+# the done line reports the measured memory peak of a job that outlives several samples (5 s: a loaded machine delays its start)
+err=$("$L" -m 2 -- python3 -c "import time; b = bytearray(300 * 2**20); time.sleep(5)" 2>&1 >/dev/null)
 [[ $err =~ memory\ peak\ 0\.([3-9])\ of\ 2\ GB ]] && ok "memory peak" || bad "memory peak" "err=$err"
 exit $fail

@@ -60,6 +60,8 @@ if [[ ${1:-} == ls ]]; then
   for f in "$state"/*.deadline; do
     [[ -e $f ]] || continue
     u=$(basename "$f" .deadline); read -r pid start cmd < "$state/$u.info"; d=$(<"$f")
+    # a job whose limited was killed (SIGKILL, OOM, reboot) never ran its cleanup: drop its leftover files
+    kill -0 "$pid" 2>/dev/null || { rm -f "$state/$u".{deadline,info,killed,peak}; continue; }
     stat=/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null)/cpu.stat
     u0=$(awk '$1 == "usage_usec" { print $2 }' "$stat" 2>/dev/null) || continue; sleep 1
     u1=$(awk '$1 == "usage_usec" { print $2 }' "$stat" 2>/dev/null) || continue
