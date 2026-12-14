@@ -28,12 +28,16 @@
 # the runaway.
 # OMP_WAIT_POLICY defaults to PASSIVE: OpenMP threads (numpy BLAS, LightGBM) busy-wait by default, which on an
 # oversubscribed machine made 10 LightGBM trees take 42 s instead of 0.5 s. A caller's own value is kept.
+# Admission (one machine, several sessions): a job given -m GB starts only once its GB plus those of every running or
+# admitted -m job fit in the slice cap; until then it waits, with one stderr line "limited: waiting: ...". `limited ls`
+# shows each job's reserved GB and the waiting ones. A job without -m reserves nothing (tests, small tools), so size
+# every heavy job's -m from `limited stats`. LIMITED_STATE: state dir (default $XDG_RUNTIME_DIR/limited).
 # Tests: bin/limited.test.sh
 set -euo pipefail
 # one { } group: bash parses it whole before running, so editing this file cannot break running jobs (2026-11-23:
 # an in-place edit killed a running replay with a syntax error).
 {
-state=${XDG_RUNTIME_DIR:?}/limited
+state=${LIMITED_STATE:-${XDG_RUNTIME_DIR:?}/limited}
 log=${LIMITED_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/limited/jobs.tsv}
 ncpu=$(grep -c '^cpu[0-9]' /proc/stat)
 total=$(awk '$1 == "MemTotal:" { print int($2 * 0.65 / 1048576) }' /proc/meminfo)
@@ -60,17 +64,23 @@ if [[ ${1:-} == extend ]]; then
   exit 0
 fi
 if [[ ${1:-} == ls ]]; then
-  printf '%-24s %-8s %-9s %-9s %-6s %s\n' unit pid elapsed left cores command
+  printf '%-24s %-8s %-9s %-9s %-6s %-4s %s\n' unit pid elapsed left cores gb command
+  for f in "$state"/*.wait; do
+    [[ -e $f ]] || continue
+    read -r lp m cmd < "$f"; kill -0 "$lp" 2>/dev/null || { rm -f "$f"; continue; }
+    printf '%-24s %-8s %-9s %-9s %-6s %-4s %s\n' "$(basename "$f" .wait)" "$lp" - - waiting "$m" "$cmd"
+  done
   for f in "$state"/*.deadline; do
     [[ -e $f ]] || continue
     u=$(basename "$f" .deadline); read -r pid start cmd < "$state/$u.info"; d=$(<"$f")
     # a job whose limited was killed (SIGKILL, OOM, reboot) never ran its cleanup: drop its leftover files
-    kill -0 "$pid" 2>/dev/null || { rm -f "$state/$u".{deadline,info,killed,peak}; continue; }
+    kill -0 "$pid" 2>/dev/null || { rm -f "$state/$u".{deadline,info,killed,peak,cap}; continue; }
     stat=/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null)/cpu.stat
     u0=$(awk '$1 == "usage_usec" { print $2 }' "$stat" 2>/dev/null) || continue; sleep 1
     u1=$(awk '$1 == "usage_usec" { print $2 }' "$stat" 2>/dev/null) || continue
-    printf '%-24s %-8s %-9s %-9s %-6s %s\n' "$u" "$pid" "$(( (EPOCHSECONDS - start) / 60 ))m" \
-      "$( (( d < 0 )) && echo inf || echo "$(( (d - EPOCHSECONDS) / 60 ))m")" "$(( (u1 - u0) / 10000 ))%" "$cmd"
+    m=-; [[ -e $state/$u.cap ]] && read -r _ m _ < "$state/$u.cap"
+    printf '%-24s %-8s %-9s %-9s %-6s %-4s %s\n' "$u" "$pid" "$(( (EPOCHSECONDS - start) / 60 ))m" \
+      "$( (( d < 0 )) && echo inf || echo "$(( (d - EPOCHSECONDS) / 60 ))m")" "$(( (u1 - u0) / 10000 ))%" "$m" "$cmd"
   done
   exit 0
 fi
@@ -86,10 +96,10 @@ if [[ ${1:-} == stats ]]; then
   exit 0
 fi
 
-max=$total runtime=1h idle=${LIMITED_IDLE:-0} floor=0.05
+max=$total resv=0 runtime=1h idle=${LIMITED_IDLE:-0} floor=0.05
 while [[ ${1:-} == -[mtic] ]]; do
   case $1 in
-    -m) [[ ${2:-} =~ ^[0-9]+$ ]] && (( $2 <= total )) || { echo "limited: -m needs integer GB up to $total (65% of MemTotal)" >&2; exit 2; }; max=$2 ;;
+    -m) [[ ${2:-} =~ ^[0-9]+$ ]] && (( $2 <= total )) || { echo "limited: -m needs integer GB up to $total (65% of MemTotal)" >&2; exit 2; }; max=$2 resv=$2 ;;
     -t) secs "${2:-}" >/dev/null || exit 2; runtime=$2 ;;
     -i) idle=${2:-} ;;
     -c) [[ ${2:-} =~ ^[0-9]*\.?[0-9]+$ ]] || { echo "limited: -c needs a number of cores" >&2; exit 2; }; floor=$2 ;;
@@ -105,6 +115,25 @@ sample=${LIMITED_SAMPLE_S:-10}
 unit=limited-$$-$RANDOM
 cg=/sys/fs/cgroup$(systemctl --user show claude-limited.slice -p ControlGroup --value)/$unit.scope
 mkdir -p "$state"
+# Admission (header): under one flock, sum the live reservations (<unit>.cap = "<limited pid> <GB> <cmd>"; a dead pid's
+# file is dropped) and reserve resv GB if it fits; prints the GB held by others when it does not.
+admit() {
+  local u=0 f p m
+  for f in "$state"/*.cap; do
+    [[ -e $f ]] || continue; read -r p m _ < "$f"
+    if kill -0 "$p" 2>/dev/null; then u=$((u + m)); else rm -f "$f"; fi
+  done
+  (( u + resv <= total )) || { echo "$u"; return 1; }
+  echo "$$ $resv $*" > "$state/$unit.cap"
+}
+said=0
+while :; do
+  { flock 9; held=$(admit "$@") && break; } 9>"$state/admit.lock"
+  (( said )) || { echo "limited: waiting: running jobs reserve $held of $total GB, this one asks $resv GB ($1)" >&2
+    echo "$$ $resv $*" > "$state/$unit.wait"; trap 'rm -f "$state/$unit.wait"; exit 130' INT TERM HUP; }
+  said=1; sleep "${LIMITED_SAMPLE_S:-10}"
+done
+rm -f "$state/$unit.wait"
 rt=$(secs "$runtime"); (( rt < 0 )) && echo -1 > "$state/$unit.deadline" || echo $((EPOCHSECONDS + rt)) > "$state/$unit.deadline"
 
 # One sample: "<epoch s> <job cpu usec> <machine idle jiffies> <machine total jiffies>"; job usage USEC if given
@@ -175,6 +204,6 @@ echo "limited: done: exit $rc after $(( EPOCHSECONDS - t0 ))s, memory peak $pgb 
 mkdir -p "$(dirname "$log")"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$PWD" "$rc" "$(( EPOCHSECONDS - t0 ))" "$pgb" "$max" "$*" | tr -d '\n' >> "$log"; echo >> "$log"
 if [[ -f $state/$unit.killed ]]; then echo "limited: killed: $(<"$state/$unit.killed") ($*)" >&2; rc=124; fi
-rm -f "$state/$unit".{deadline,info,killed,peak}
+rm -f "$state/$unit".{deadline,info,killed,peak,cap}
 exit "$rc"
 }

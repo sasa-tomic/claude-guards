@@ -117,4 +117,20 @@ printf 't\t/d\t1\t5\t0.5\t30\tsh /r/b.sh\n' >> "$log"
 out=$(LIMITED_LOG=$log "$L" stats); rc=$?
 [[ $rc -eq 0 && $out == *$'\n'"a.py"*" 3 "*" 20 "*" 30 "*" 4.0"* && $out == *$'\n'"b.sh"*" 1 "*" 5 "*" 5 "*" 0.5"* ]] && ok "stats" || bad "stats" "rc=$rc out=$out"
 rm -f "$log"
+# admission: a -m job waits while the running jobs' reservations leave no room for it, and starts when one ends; ls shows
+# the reservation and the waiting job; a job without -m reserves nothing (2026-12-14: two sessions share the machine)
+export LIMITED_STATE=$(mktemp -d)
+"$L" -m $((gb - 1)) -i 0 -- sleep 4 2>/dev/null & a=$!
+for _ in $(seq 50); do compgen -G "$LIMITED_STATE/*.deadline" >/dev/null && break; sleep 0.2; done
+"$L" -- true 2>/dev/null; free_rc=$?
+t0=$EPOCHSECONDS; "$L" -m 2 -- true 2>"$LIMITED_STATE/b.err" & b=$!
+sleep 1.5; out=$("$L" ls)
+wait $b; rc=$?; dt=$(( EPOCHSECONDS - t0 )); wait $a
+[[ $free_rc -eq 0 && $rc -eq 0 && $dt -ge 2 && $(<"$LIMITED_STATE/b.err") == "limited: waiting: running jobs reserve $((gb - 1)) of $gb GB, this one asks 2 GB (true)"* \
+   && $out == *waiting*" 2    true"* && $out == *" $((gb - 1))   "*"sleep 4"* ]] && ok "admission" || bad "admission" "free=$free_rc rc=$rc dt=$dt err=$(<"$LIMITED_STATE/b.err") ls=$out"
+# a reservation whose limited is gone does not block
+echo "999999 $gb gone" > "$LIMITED_STATE/limited-999999-0.cap"
+err=$("$L" -m 2 -- true 2>&1); rc=$?
+[[ $rc -eq 0 && $err != *waiting* && ! -e $LIMITED_STATE/limited-999999-0.cap ]] && ok "dead reservation dropped" || bad "dead reservation dropped" "rc=$rc err=$err"
+rm -rf "$LIMITED_STATE"
 rm -f "$LIMITED_LOG"; exit $fail
