@@ -4,6 +4,7 @@
 # usage: limited [-m GB] [-t DURATION] [-i DURATION] [-c CORES] [--] cmd args...
 #        limited extend PID|UNIT DURATION    set a running job's deadline to now + DURATION (PID: any process of the job)
 #        limited ls                          running jobs: unit, pid, elapsed, time left, cores, command
+#        limited stats                       finished jobs per script: runs, median and max seconds, max memory peak
 #   -m GB        memory cap of this job (default: 65% of MemTotal, the cap of all jobs together; at most that)
 #   -t DURATION  runtime deadline (default 1h). Durations: 90s, 30m, 6h, 2d or infinity. One stderr warning
 #                ("limited: deadline in ...") when 10 min or, for short runs, half the run is left, so the caller can
@@ -13,7 +14,9 @@
 #                over the last DURATION, so a stalled job ends with exit 124 instead of waiting unseen.
 #   -c CORES     stall threshold of the idle kill and the cpu warning (default 0.05 cores)
 # At exit one stderr line "limited: done: exit RC after Ns, memory peak X of M GB (cmd)": the measured footprint for
-# sizing parallel jobs (peak sampled every LIMITED_SAMPLE_S; 0.0 for a job shorter than one sample).
+# sizing parallel jobs (peak sampled every LIMITED_SAMPLE_S; 0.0 for a job shorter than one sample). The same footprint
+# is appended as one tab-separated row (UTC end, cwd, exit, seconds, peak GB, cap GB, command) to LIMITED_LOG (default
+# $XDG_STATE_HOME/limited/jobs.tsv), so it survives callers that keep only stdout; `limited stats` summarises it.
 # Cpu warning: at the first sample, then every 3 samples, a stderr line "limited: cpu: ..." when over that span
 # the job used < CORES (stalled) or at least a quarter of the machine's cores sat idle (the job could use more).
 # Both kills stop the scope, print "limited: killed: <reason>" on stderr and exit 124. Sampling every
@@ -31,6 +34,7 @@ set -euo pipefail
 # an in-place edit killed a running replay with a syntax error).
 {
 state=${XDG_RUNTIME_DIR:?}/limited
+log=${LIMITED_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/limited/jobs.tsv}
 ncpu=$(grep -c '^cpu[0-9]' /proc/stat)
 total=$(awk '$1 == "MemTotal:" { print int($2 * 0.65 / 1048576) }' /proc/meminfo)
 
@@ -68,6 +72,17 @@ if [[ ${1:-} == ls ]]; then
     printf '%-24s %-8s %-9s %-9s %-6s %s\n' "$u" "$pid" "$(( (EPOCHSECONDS - start) / 60 ))m" \
       "$( (( d < 0 )) && echo inf || echo "$(( (d - EPOCHSECONDS) / 60 ))m")" "$(( (u1 - u0) / 10000 ))%" "$cmd"
   done
+  exit 0
+fi
+
+if [[ ${1:-} == stats ]]; then
+  [[ -f $log ]] || { echo "limited: no footprint log at $log" >&2; exit 1; }
+  printf '%-28s %5s %8s %8s %8s\n' script runs med_s max_s peak_gb
+  awk -F'\t' '{ k = ""; n = split($7, a, " "); for (i = 1; i <= n; i++) if (a[i] ~ /\.(py|sh)$/) { k = a[i]; break }
+      if (k == "") k = a[1]; sub(/.*\//, "", k); c[k]++; s[k, c[k]] = $4; if ($5 > p[k]) p[k] = $5 }
+    END { for (k in c) { m = c[k]; for (i = 1; i <= m; i++) v[i] = s[k, i]
+        for (i = 2; i <= m; i++) for (j = i; j > 1 && v[j - 1] > v[j]; j--) { t = v[j]; v[j] = v[j - 1]; v[j - 1] = t }
+        printf "%-28s %5d %8d %8d %8.1f\n", k, m, v[int((m + 1) / 2)], v[m], p[k] } }' "$log" | sort
   exit 0
 fi
 
@@ -155,7 +170,10 @@ while kill -0 "$job" 2>/dev/null; do wait "$job" || rc=$?; done
 kill "$watcher" 2>/dev/null || true
 wait "$watcher" 2>/dev/null || true
 peak=$(cat "$state/$unit.peak" 2>/dev/null || echo 0)
-echo "limited: done: exit $rc after $(( EPOCHSECONDS - t0 ))s, memory peak $(awk -v b="$peak" 'BEGIN { printf "%.1f", b / 2^30 }') of ${max} GB ($1)" >&2
+pgb=$(awk -v b="$peak" 'BEGIN { printf "%.1f", b / 2^30 }')
+echo "limited: done: exit $rc after $(( EPOCHSECONDS - t0 ))s, memory peak $pgb of ${max} GB ($1)" >&2
+mkdir -p "$(dirname "$log")"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$PWD" "$rc" "$(( EPOCHSECONDS - t0 ))" "$pgb" "$max" "$*" | tr -d '\n' >> "$log"; echo >> "$log"
 if [[ -f $state/$unit.killed ]]; then echo "limited: killed: $(<"$state/$unit.killed") ($*)" >&2; rc=124; fi
 rm -f "$state/$unit".{deadline,info,killed,peak}
 exit "$rc"

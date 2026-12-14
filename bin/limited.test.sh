@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for limited (default: next to this file, or $1): deadline, extend, idle kill, cpu warning, caps, ls, arguments.
 set -u
-L=${1:-$(dirname "$0")/limited}
-export LIMITED_SAMPLE_S=1
+L=$(realpath "${1:-$(dirname "$0")/limited}")
+export LIMITED_SAMPLE_S=1 LIMITED_LOG=$(mktemp)  # the suite's own runs stay out of the real footprint log
 fail=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }
@@ -103,4 +103,18 @@ done
 # the done line reports the measured memory peak of a job that outlives several samples (5 s: a loaded machine delays its start)
 err=$("$L" -m 2 -- python3 -c "import time; b = bytearray(300 * 2**20); time.sleep(5)" 2>&1 >/dev/null)
 [[ $err =~ memory\ peak\ 0\.([3-9])\ of\ 2\ GB ]] && ok "memory peak" || bad "memory peak" "err=$err"
-exit $fail
+# every finished job appends one row to LIMITED_LOG (end time, cwd, exit, seconds, peak GB, cap GB, full command): footprints
+# survive drivers that keep only stdout (2026-12-14: 18 of 20 recent result files had lost the done line)
+log=$(mktemp); rm -f "$log"
+(cd /tmp && LIMITED_LOG=$log "$L" -m 2 -- sh -c 'exit 3' x 'a b' 2>/dev/null)
+IFS=$'\t' read -r end dir rc s pk cap cmd < "$log"
+[[ $(wc -l < "$log") -eq 1 && $end == 20*T* && $dir == /tmp && $rc == 3 && $s =~ ^[0-9]+$ && $pk == 0.0 && $cap == 2 && $cmd == "sh -c exit 3 x a b" ]] && ok "footprint log" || bad "footprint log" "$(cat "$log")"
+rm -f "$log"
+
+# stats groups the log by the job's script (first .py/.sh argument, else the program): runs, median and max seconds, max peak
+printf '%s\t/d\t0\t%s\t%s\t30\t/v/python -W ignore /r/a.py x\n' t 10 1.0 t 30 4.0 t 20 2.0 > "$log"
+printf 't\t/d\t1\t5\t0.5\t30\tsh /r/b.sh\n' >> "$log"
+out=$(LIMITED_LOG=$log "$L" stats); rc=$?
+[[ $rc -eq 0 && $out == *$'\n'"a.py"*" 3 "*" 20 "*" 30 "*" 4.0"* && $out == *$'\n'"b.sh"*" 1 "*" 5 "*" 5 "*" 0.5"* ]] && ok "stats" || bad "stats" "rc=$rc out=$out"
+rm -f "$log"
+rm -f "$LIMITED_LOG"; exit $fail
