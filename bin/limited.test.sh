@@ -117,7 +117,7 @@ printf 't\t/d\t1\t5\t0.5\t30\tsh /r/b.sh\n' >> "$log"
 out=$(LIMITED_LOG=$log "$L" stats); rc=$?
 [[ $rc -eq 0 && $out == *$'\n'"a.py"*" 3 "*" 20 "*" 30 "*" 4.0"* && $out == *$'\n'"b.sh"*" 1 "*" 5 "*" 5 "*" 0.5"* ]] && ok "stats" || bad "stats" "rc=$rc out=$out"
 rm -f "$log"
-# -m auto reserves 1.25 x the script's largest measured peak + 1 GB, rounded up, from the footprint log: the reservation
+# -m auto reserves 1.1 x the script's largest measured peak + 1 GB, rounded up, from the footprint log: the reservation
 # follows the measured footprint instead of a hand guess; a script never measured is refused
 printf 't\t/d\t0\t9\t4.0\t30\t/v/python /r/a.py x\n' > "$log"
 err=$(LIMITED_LOG=$log "$L" -m auto -- sh -c true /r/a.py 2>&1 >/dev/null); rc=$?

@@ -6,7 +6,7 @@
 #        limited ls                          running jobs: unit, pid, elapsed, time left, cores, command
 #        limited stats                       finished jobs per script: runs, median and max seconds, max memory peak
 #   -m GB        memory cap of this job (default: 65% of MemTotal, the cap of all jobs together; at most that)
-#   -m auto      cap = 1.25 x the largest measured peak of the same script (first .py/.sh argument, as `stats`) + 1 GB,
+#   -m auto      cap = 1.1 x the largest measured peak of the same script (first .py/.sh argument, as `stats`) + 1 GB,
 #                rounded up; refused for a script with no finished run in LIMITED_LOG
 #   -t DURATION  runtime deadline (default 1h). Durations: 90s, 30m, 6h, 2d or infinity. One stderr warning
 #                ("limited: deadline in ...") when 10 min or, for short runs, half the run is left, so the caller can
@@ -115,7 +115,7 @@ done
 [[ $# -gt 0 ]] || { echo "usage: limited [-m GB|auto] [-t DURATION] [-i DURATION] [-c CORES] [--] cmd args..." >&2; exit 2; }
 if [[ $max == auto ]]; then
   k=$(awk -v c="$*" "$KEY"'BEGIN { print key(c) }')
-  max=$( [[ -f $log ]] && awk -F'\t' -v k="$k" "$KEY"'key($7) == k { n++; if ($5 > p) p = $5 } END { if (n) { g = p * 1.25 + 1; print (g == int(g)) ? g : int(g) + 1 } }' "$log")
+  max=$( [[ -f $log ]] && awk -F'\t' -v k="$k" "$KEY"'key($7) == k { n++; if ($5 > p) p = $5 } END { if (n) { g = p * 1.1 + 1; print (g == int(g)) ? g : int(g) + 1 } }' "$log")
   [[ -n $max ]] || { echo "limited: -m auto: no measured run of $k in $log; give -m GB" >&2; exit 2; }
   (( max > total )) && max=$total; resv=$max
 fi
