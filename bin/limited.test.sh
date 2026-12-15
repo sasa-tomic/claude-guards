@@ -104,6 +104,12 @@ done
 # the done line reports the measured memory peak of a job that outlives several samples (5 s: a loaded machine delays its start)
 err=$("$L" -m 2 -- python3 -c "import time; b = bytearray(300 * 2**20); time.sleep(5)" 2>&1 >/dev/null)
 [[ $err =~ memory\ peak\ 0\.([3-9])\ of\ 2\ GB ]] && ok "memory peak" || bad "memory peak" "err=$err"
+# the peak leaves out page cache, which the kernel drops under the cap (2026-12-15: a walk-forward showed 8.0 of 8 GB with
+# 2.5 GB cache, and -m auto sized the next run from it): a job writing 600 MB to a disk file peaks near 0
+d=$(mktemp -d -p /var/tmp)
+err=$("$L" -m 2 -- sh -c "dd if=/dev/zero of=$d/f bs=1M count=600 status=none; sleep 4" 2>&1 >/dev/null)
+rm -rf "$d"
+[[ $err =~ memory\ peak\ 0\.[0-1]\ of\ 2\ GB ]] && ok "memory peak without page cache" || bad "memory peak without page cache" "err=$err"
 # a job the kernel kills at its -m cap says so, exit 137 (2026-12-15: a walk-forward OOM-killed at 12 of 12 GB ended with
 # only "exit 143" and a broken-pipe trace, and was taken for a code failure)
 err=$("$L" -m 1 -- python3 -c "b = bytearray(3 * 2**30)" 2>&1 >/dev/null); rc=$?

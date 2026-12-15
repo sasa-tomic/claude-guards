@@ -17,7 +17,10 @@
 #                over the last DURATION, so a stalled job ends with exit 124 instead of waiting unseen.
 #   -c CORES     stall threshold of the idle kill and the cpu warning (default 0.05 cores)
 # At exit one stderr line "limited: done: exit RC after Ns, memory peak X of M GB (cmd)": the measured footprint for
-# sizing parallel jobs (peak sampled every LIMITED_SAMPLE_S; 0.0 for a job shorter than one sample). The same footprint
+# sizing parallel jobs (peak sampled every LIMITED_SAMPLE_S; 0.0 for a job shorter than one sample). The peak leaves out
+# page cache (memory.current minus active/inactive file pages), which the kernel drops under the cap instead of killing:
+# with it, a 774_wf.py walk-forward read 8.0 of 8 GB (2.5 GB cache) and a 13.4 GB job held 7.6 GB cache, so reservations
+# and -m auto grew from cache, not need (2026-12-15). A spike shorter than one sample can be missed. The same footprint
 # is appended as one tab-separated row (UTC end, cwd, exit, seconds, peak GB, cap GB, command) to LIMITED_LOG (default
 # $XDG_STATE_HOME/limited/jobs.tsv), so it survives callers that keep only stdout; `limited stats` summarises it.
 # Cpu warning: at the first sample, then every 3 samples, a stderr line "limited: cpu: ..." when over that span
@@ -183,7 +186,10 @@ watch() {
     if (( d > 0 && warned != d && d - EPOCHSECONDS <= (rt / 2 < 600 ? rt / 2 : 600) )); then
       echo "limited: deadline in $(( d - EPOCHSECONDS ))s; extend it with: limited extend $pid DURATION ($cmd)" >&2; warned=$d
     fi
-    cat "$cg/memory.peak" > "$state/$unit.peak" 2>/dev/null || true # the scope is gone at exit: keep its last reading
+    # peak = largest sampled usage without page cache (header); kept in a file, the scope is gone at exit
+    awk -v c="$(<"$cg/memory.current")" -v p="$(cat "$state/$unit.peak" 2>/dev/null || echo 0)" \
+      '$1 ~ /^(in)?active_file$/ { c -= $2 } END { print (c > p ? c : p) }' "$cg/memory.stat" > "$state/$unit.peak.tmp" 2>/dev/null &&
+      mv "$state/$unit.peak.tmp" "$state/$unit.peak"
     line=$(probe) || continue
     s+=("$line"); (( ${#s[@]} <= keep )) || s=("${s[@]: -$keep}")
     n0=$(( ${#s[@]} - 1 - iwin / sample ))
