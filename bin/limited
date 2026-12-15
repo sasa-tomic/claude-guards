@@ -37,7 +37,11 @@
 # oversubscribed machine made 10 LightGBM trees take 42 s instead of 0.5 s. NUMPY_MADVISE_HUGEPAGE defaults to 0: with
 # jobs sharing the RAM, numpy's huge-page requests on every large array sent the kernel into ~1000 failed compactions/s
 # (measured 2026-12-15, /proc/vmstat compact_stall/compact_fail), so a cfd-main bars month took 180-187 s vs 136-149 s
-# and the replay setup (igsim.warm) 28-31 s vs 24-25 s, outputs byte-identical. A caller's own value is kept for both.
+# and the replay setup (igsim.warm) 28-31 s vs 24-25 s, outputs byte-identical. GLIBC_TUNABLES defaults to a 256 MB mmap
+# and 512 MB trim threshold: glibc's dynamic thresholds unmapped every freed multi-MB torch/numpy buffer and the next
+# step faulted it back in (a #800 training step: 7.7 M page faults per 40 steps, 30 of 137 CPU-s in the kernel, 2.2-2.5 s
+# per step; with the thresholds 10 k faults, 1 s kernel, 1.7 s per step; 128 MB thresholds left 3.2 M faults; jemalloc
+# without decay matched it; measured 2026-12-16, peak +0.3 GB). A caller's own value is kept for all three.
 # Admission (one machine, several sessions): a job given -m GB starts only once its GB plus those of every running or
 # admitted -m job fit in the slice cap; until then it waits, with one stderr line "limited: waiting: ...". `limited ls`
 # shows each job's reserved GB and the waiting ones. A job without -m reserves nothing (tests, small tools), so size
@@ -217,7 +221,8 @@ watch() {
   done
 }
 
-export OMP_WAIT_POLICY=${OMP_WAIT_POLICY:-PASSIVE} NUMPY_MADVISE_HUGEPAGE=${NUMPY_MADVISE_HUGEPAGE:-0}
+export OMP_WAIT_POLICY=${OMP_WAIT_POLICY:-PASSIVE} NUMPY_MADVISE_HUGEPAGE=${NUMPY_MADVISE_HUGEPAGE:-0} \
+  GLIBC_TUNABLES=${GLIBC_TUNABLES:-glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=536870912}
 systemd-run --user --scope --quiet --expand-environment=no --slice=claude-limited.slice --unit="$unit" \
   -p MemoryMax="${max}G" -p MemorySwapMax=0 -p OOMPolicy=kill -p CPUQuota=$(( (ncpu > 3 ? ncpu - 2 : 1) * 100 ))% \
   -p CPUWeight=50 -p TasksMax=2048 -- choom -n 1000 -- "$@" <&0 &

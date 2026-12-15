@@ -68,12 +68,12 @@ err=$(LIMITED_IDLE=3s "$L" -- sleep 60 2>&1 >/dev/null); rc=$?
 [[ $rc -eq 124 && $err == *"killed: idle:"* ]] && ok "LIMITED_IDLE" || bad "LIMITED_IDLE" "rc=$rc err=$err"
 
 # caps: claude-limited.slice gets 65% of MemTotal, the scope -m GB, no swap; OMP_WAIT_POLICY defaults to PASSIVE and
-# NUMPY_MADVISE_HUGEPAGE to 0, a caller's values win
+# NUMPY_MADVISE_HUGEPAGE to 0, GLIBC_TUNABLES to fixed 256/512 MB malloc thresholds; a caller's values win
 gb=$(awk '$1 == "MemTotal:" { print int($2 * 0.65 / 1048576) }' /proc/meminfo)
-out=$("$L" -m 3 -- sh -c 'c=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup); cat $c/memory.max $c/memory.swap.max $c/../memory.max; basename $(dirname $c); echo $OMP_WAIT_POLICY $NUMPY_MADVISE_HUGEPAGE')
-[[ $out == "$((3 << 30))"$'\n'0$'\n'"$((gb << 30))"$'\n'claude-limited.slice$'\n''PASSIVE 0' ]] && ok "caps" || bad "caps" "out=$out gb=$gb"
-out=$(OMP_WAIT_POLICY=ACTIVE NUMPY_MADVISE_HUGEPAGE=1 "$L" -- sh -c 'echo $OMP_WAIT_POLICY $NUMPY_MADVISE_HUGEPAGE')
-[[ $out == 'ACTIVE 1' ]] && ok "caller env kept" || bad "caller env kept" "out=$out"
+out=$(env -u GLIBC_TUNABLES "$L" -m 3 -- sh -c 'c=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup); cat $c/memory.max $c/memory.swap.max $c/../memory.max; basename $(dirname $c); echo $OMP_WAIT_POLICY $NUMPY_MADVISE_HUGEPAGE $GLIBC_TUNABLES')
+[[ $out == "$((3 << 30))"$'\n'0$'\n'"$((gb << 30))"$'\n'claude-limited.slice$'\n''PASSIVE 0 glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=536870912' ]] && ok "caps" || bad "caps" "out=$out gb=$gb"
+out=$(OMP_WAIT_POLICY=ACTIVE NUMPY_MADVISE_HUGEPAGE=1 GLIBC_TUNABLES=glibc.malloc.check=0 "$L" -- sh -c 'echo $OMP_WAIT_POLICY $NUMPY_MADVISE_HUGEPAGE $GLIBC_TUNABLES')
+[[ $out == 'ACTIVE 1 glibc.malloc.check=0' ]] && ok "caller env kept" || bad "caller env kept" "out=$out"
 
 # ls drops the files of a job whose limited died without cleanup (98 of 99 state files were such leftovers, 2026-12-14)
 st=$LIMITED_STATE; sh -c true & dead=$!; wait $dead
