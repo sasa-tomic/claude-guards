@@ -156,5 +156,14 @@ wait $b; rc=$?; dt=$(( EPOCHSECONDS - t0 )); wait $a
 echo "999999 $gb gone" > "$LIMITED_STATE/limited-999999-0.cap"
 err=$("$L" -m 2 -- true 2>&1); rc=$?
 [[ $rc -eq 0 && $err != *waiting* && ! -e $LIMITED_STATE/limited-999999-0.cap ]] && ok "dead reservation dropped" || bad "dead reservation dropped" "rc=$rc err=$err"
+# a job running past LIMITED_SETTLE_S is charged 1.5 x its measured peak + 1 GB (rounded up, at most its -m), not its -m:
+# 2026-12-15 two LightGBM jobs reserved 34 GB while using 12.6 and queued a walk-forward 13 min with 31 GB free
+echo "$$ $gb live" > "$LIMITED_STATE/limited-$$-1.cap"; touch -d '-20 min' "$LIMITED_STATE/limited-$$-1.cap"
+echo $((1 << 30)) > "$LIMITED_STATE/limited-$$-1.peak"
+err=$(timeout 5 "$L" -m 2 -- true 2>&1); rc=$?
+[[ $rc -eq 0 && $err != *waiting* ]] && ok "settled job charged by its peak" || bad "settled job charged by its peak" "rc=$rc err=$err"
+rm -f "$LIMITED_STATE/limited-$$-1.peak"
+err=$(timeout 3 "$L" -m 2 -- true 2>&1); rc=$?
+[[ $rc -eq 124 && $err == *"reserve $gb of"* ]] && ok "unmeasured job charged its -m" || bad "unmeasured job charged its -m" "rc=$rc err=$err"
 rm -rf "$LIMITED_STATE"
 rm -f "$LIMITED_LOG"; exit $fail

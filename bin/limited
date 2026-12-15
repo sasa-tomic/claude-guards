@@ -41,7 +41,10 @@
 # Admission (one machine, several sessions): a job given -m GB starts only once its GB plus those of every running or
 # admitted -m job fit in the slice cap; until then it waits, with one stderr line "limited: waiting: ...". `limited ls`
 # shows each job's reserved GB and the waiting ones. A job without -m reserves nothing (tests, small tools), so size
-# every heavy job's -m from `limited stats`. LIMITED_STATE: state dir (default $XDG_RUNTIME_DIR/limited).
+# every heavy job's -m from `limited stats`. A job running for LIMITED_SETTLE_S (600) s is charged 1.5 x its measured
+# peak + 1 GB (at most its -m) instead: 2026-12-15 two LightGBM jobs reserved 34 GB while using 12.6, so a 4 GB
+# walk-forward queued 13 min with 31 GB free. Its -m cap still bounds the job itself. LIMITED_STATE: state dir
+# (default $XDG_RUNTIME_DIR/limited).
 # Tests: bin/limited.test.sh
 set -euo pipefail
 # one { } group: bash parses it whole before running, so editing this file cannot break running jobs (2026-11-23:
@@ -130,6 +133,7 @@ if [[ $max == auto ]]; then
 fi
 systemctl --user set-property --runtime claude-limited.slice MemoryMax="${total}G" MemoryHigh=infinity MemorySwapMax=0 CPUWeight=50
 sample=${LIMITED_SAMPLE_S:-10}
+settle=${LIMITED_SETTLE_S:-600}
 [[ $idle == 0 ]] && iwin=0 || iwin=$(secs "$idle")
 unit=limited-$$-$RANDOM
 cg=/sys/fs/cgroup$(systemctl --user show claude-limited.slice -p ControlGroup --value)/$unit.scope
@@ -137,10 +141,18 @@ mkdir -p "$state"
 # Admission (header): under one flock, sum the live reservations (<unit>.cap = "<limited pid> <GB> <cmd>"; a dead pid's
 # file is dropped) and reserve resv GB if it fits; prints the GB held by others when it does not.
 admit() {
-  local u=0 f p m
+  local u=0 f p m s
   for f in "$state"/*.cap; do
     [[ -e $f ]] || continue; read -r p m _ < "$f"
-    if kill -0 "$p" 2>/dev/null; then u=$((u + m)); else rm -f "$f"; fi
+    kill -0 "$p" 2>/dev/null || { rm -f "$f"; continue; }
+    # settled (header): charge 1.5 x the larger of its peak file and its scope's use now + 1 GB, at most its -m; a job
+    # with neither (a limited too old to write the peak) is charged its -m
+    s=${cg%/*}/$(basename "${f%.cap}").scope
+    (( EPOCHSECONDS - $(stat -c %Y "$f") < settle )) || m=$(cat "$s/memory.stat" 2>/dev/null | awk -v m="$m" \
+      -v p="$(cat "${f%.cap}.peak" 2>/dev/null)" -v c="$(cat "$s/memory.current" 2>/dev/null)" '$1 ~ /^(in)?active_file$/ { c -= $2 }
+      END { b = (c > p ? c : p) + 0; if (b <= 0) { print m; exit }; g = b / 2^30 * 1.5 + 1; g = (g == int(g)) ? g : int(g) + 1
+        print g < m ? g : m }')
+    u=$((u + m))
   done
   (( u + resv <= total )) || { echo "$u"; return 1; }
   echo "$$ $resv $*" > "$state/$unit.cap"
