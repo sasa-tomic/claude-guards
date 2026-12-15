@@ -104,6 +104,10 @@ done
 # the done line reports the measured memory peak of a job that outlives several samples (5 s: a loaded machine delays its start)
 err=$("$L" -m 2 -- python3 -c "import time; b = bytearray(300 * 2**20); time.sleep(5)" 2>&1 >/dev/null)
 [[ $err =~ memory\ peak\ 0\.([3-9])\ of\ 2\ GB ]] && ok "memory peak" || bad "memory peak" "err=$err"
+# a job the kernel kills at its -m cap says so, exit 137 (2026-12-15: a walk-forward OOM-killed at 12 of 12 GB ended with
+# only "exit 143" and a broken-pipe trace, and was taken for a code failure)
+err=$("$L" -m 1 -- python3 -c "b = bytearray(3 * 2**30)" 2>&1 >/dev/null); rc=$?
+[[ $rc -eq 137 && $err == *"limited: killed: out of memory at the 1 GB cap"*"limited stats"* ]] && ok "oom kill reported" || bad "oom kill reported" "rc=$rc err=$err"
 # every finished job appends one row to LIMITED_LOG (end time, cwd, exit, seconds, peak GB, cap GB, full command): footprints
 # survive drivers that keep only stdout (2026-12-14: 18 of 20 recent result files had lost the done line)
 log=$(mktemp); rm -f "$log"

@@ -21,7 +21,8 @@
 # $XDG_STATE_HOME/limited/jobs.tsv), so it survives callers that keep only stdout; `limited stats` summarises it.
 # Cpu warning: at the first sample, then every 3 samples, a stderr line "limited: cpu: ..." when over that span
 # the job used < CORES (stalled) or at least a quarter of the machine's cores sat idle (the job could use more).
-# Both kills stop the scope, print "limited: killed: <reason>" on stderr and exit 124. Sampling every
+# Both kills stop the scope, print "limited: killed: <reason>" on stderr and exit 124. A job the kernel kills at its -m
+# cap gets "limited: killed: out of memory at the N GB cap" (exit 137 as the job's own). Sampling every
 # LIMITED_SAMPLE_S (10) s.
 # All jobs run in claude-limited.slice; each launch sets its caps at runtime (MemoryMax 65% of MemTotal, no swap,
 # CPUWeight 50, no MemoryHigh), so no unit file is needed. A scope gets the same memory cap with no swap, all cores
@@ -197,7 +198,7 @@ watch() {
 }
 
 export OMP_WAIT_POLICY=${OMP_WAIT_POLICY:-PASSIVE} NUMPY_MADVISE_HUGEPAGE=${NUMPY_MADVISE_HUGEPAGE:-0}
-systemd-run --user --scope --quiet --collect --expand-environment=no --slice=claude-limited.slice --unit="$unit" \
+systemd-run --user --scope --quiet --expand-environment=no --slice=claude-limited.slice --unit="$unit" \
   -p MemoryMax="${max}G" -p MemorySwapMax=0 -p OOMPolicy=kill -p CPUQuota=$(( (ncpu > 3 ? ncpu - 2 : 1) * 100 ))% \
   -p CPUWeight=50 -p TasksMax=2048 -- choom -n 1000 -- "$@" <&0 &
 job=$! t0=$EPOCHSECONDS
@@ -217,6 +218,11 @@ echo "limited: done: exit $rc after $(( EPOCHSECONDS - t0 ))s, memory peak $pgb 
 mkdir -p "$(dirname "$log")"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$PWD" "$rc" "$(( EPOCHSECONDS - t0 ))" "$pgb" "$max" "$*" | tr -d '\n' >> "$log"; echo >> "$log"
 if [[ -f $state/$unit.killed ]]; then echo "limited: killed: $(<"$state/$unit.killed") ($*)" >&2; rc=124; fi
+# no --collect: a scope the kernel OOM-killed stays failed until here, so its Result says why the job died
+if [[ $(systemctl --user show "$unit.scope" -p Result --value 2>/dev/null) == oom-kill ]]; then
+  echo "limited: killed: out of memory at the ${max} GB cap; size -m from limited stats ($*)" >&2
+fi
+systemctl --user reset-failed "$unit.scope" 2>/dev/null || true
 rm -f "$state/$unit".{deadline,info,killed,peak,cap}
 exit "$rc"
 }
