@@ -2,7 +2,7 @@
 # Tests for limited (default: next to this file, or $1): deadline, extend, idle kill, cpu warning, caps, ls, arguments.
 set -u
 L=$(realpath "${1:-$(dirname "$0")/limited}")
-export LIMITED_SAMPLE_S=1 LIMITED_LOG=$(mktemp)  # the suite's own runs stay out of the real footprint log
+export LIMITED_SAMPLE_S=1 LIMITED_LOG=$(mktemp) LIMITED_STATE=$(mktemp -d)  # the suite stays out of the real footprint log and job state (a -m test would queue behind real jobs)
 fail=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }
@@ -67,15 +67,16 @@ bad_lines=$(awk -v n="$(nproc --all)" '/^limited: cpu:/ { if ($8 < n / 4) print 
 err=$(LIMITED_IDLE=3s "$L" -- sleep 60 2>&1 >/dev/null); rc=$?
 [[ $rc -eq 124 && $err == *"killed: idle:"* ]] && ok "LIMITED_IDLE" || bad "LIMITED_IDLE" "rc=$rc err=$err"
 
-# caps: claude-limited.slice gets 65% of MemTotal, the scope -m GB, no swap; OMP_WAIT_POLICY defaults to PASSIVE, a caller's value wins
+# caps: claude-limited.slice gets 65% of MemTotal, the scope -m GB, no swap; OMP_WAIT_POLICY defaults to PASSIVE and
+# NUMPY_MADVISE_HUGEPAGE to 0, a caller's values win
 gb=$(awk '$1 == "MemTotal:" { print int($2 * 0.65 / 1048576) }' /proc/meminfo)
-out=$("$L" -m 3 -- sh -c 'c=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup); cat $c/memory.max $c/memory.swap.max $c/../memory.max; basename $(dirname $c); echo $OMP_WAIT_POLICY')
-[[ $out == "$((3 << 30))"$'\n'0$'\n'"$((gb << 30))"$'\n'claude-limited.slice$'\n'PASSIVE ]] && ok "caps" || bad "caps" "out=$out gb=$gb"
-out=$(OMP_WAIT_POLICY=ACTIVE "$L" -- printenv OMP_WAIT_POLICY)
-[[ $out == ACTIVE ]] && ok "caller OMP_WAIT_POLICY kept" || bad "caller OMP_WAIT_POLICY kept" "out=$out"
+out=$("$L" -m 3 -- sh -c 'c=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup); cat $c/memory.max $c/memory.swap.max $c/../memory.max; basename $(dirname $c); echo $OMP_WAIT_POLICY $NUMPY_MADVISE_HUGEPAGE')
+[[ $out == "$((3 << 30))"$'\n'0$'\n'"$((gb << 30))"$'\n'claude-limited.slice$'\n''PASSIVE 0' ]] && ok "caps" || bad "caps" "out=$out gb=$gb"
+out=$(OMP_WAIT_POLICY=ACTIVE NUMPY_MADVISE_HUGEPAGE=1 "$L" -- sh -c 'echo $OMP_WAIT_POLICY $NUMPY_MADVISE_HUGEPAGE')
+[[ $out == 'ACTIVE 1' ]] && ok "caller env kept" || bad "caller env kept" "out=$out"
 
 # ls drops the files of a job whose limited died without cleanup (98 of 99 state files were such leftovers, 2026-12-14)
-st=$XDG_RUNTIME_DIR/limited; sh -c true & dead=$!; wait $dead
+st=$LIMITED_STATE; sh -c true & dead=$!; wait $dead
 echo 0 > "$st/limited-$dead-0.deadline"; echo "$dead 0 gone" > "$st/limited-$dead-0.info"
 out=$("$L" ls); rc=$?
 [[ $rc -eq 0 && $out != *gone* && ! -e $st/limited-$dead-0.info ]] && ok "ls drops dead jobs" || bad "ls drops dead jobs" "rc=$rc out=$out"
