@@ -6,8 +6,9 @@
 #        limited ls                          running jobs: unit, pid, elapsed, time left, cores, command
 #        limited stats                       finished jobs per script: runs, median and max seconds, max memory peak
 #   -m GB        memory cap of this job (default: 65% of MemTotal, the cap of all jobs together; at most that)
-#   -m auto      cap = 1.1 x the largest measured peak of the same script (first .py/.sh argument, as `stats`) + 1 GB,
-#                rounded up; refused for a script with no finished run in LIMITED_LOG
+#   -m auto      cap = 1.1 x the largest peak among the same script's (first .py/.sh argument, as `stats`) last 5 runs
+#                that exited 0, + 1 GB, rounded up; refused for a script with none in LIMITED_LOG. A killed run shows only
+#                its cap and older runs predate code changes (2026-12-15: 774_wf.py 18 GB at NP 14 before a fix, 5-6 after)
 #   -t DURATION  runtime deadline (default 1h). Durations: 90s, 30m, 6h, 2d or infinity. One stderr warning
 #                ("limited: deadline in ...") when 10 min or, for short runs, half the run is left, so the caller can
 #                extend; again after each extend. systemd cannot change RuntimeMaxSec of a running scope, so limited
@@ -119,8 +120,9 @@ done
 [[ $# -gt 0 ]] || { echo "usage: limited [-m GB|auto] [-t DURATION] [-i DURATION] [-c CORES] [--] cmd args..." >&2; exit 2; }
 if [[ $max == auto ]]; then
   k=$(awk -v c="$*" "$KEY"'BEGIN { print key(c) }')
-  max=$( [[ -f $log ]] && awk -F'\t' -v k="$k" "$KEY"'key($7) == k { n++; if ($5 > p) p = $5 } END { if (n) { g = p * 1.1 + 1; print (g == int(g)) ? g : int(g) + 1 } }' "$log")
-  [[ -n $max ]] || { echo "limited: -m auto: no measured run of $k in $log; give -m GB" >&2; exit 2; }
+  max=$( [[ -f $log ]] && awk -F'\t' -v k="$k" "$KEY"'key($7) == k && $3 == 0 { v[++n] = $5 }
+    END { if (n) { for (i = n > 5 ? n - 4 : 1; i <= n; i++) if (v[i] > p) p = v[i]; g = p * 1.1 + 1; print (g == int(g)) ? g : int(g) + 1 } }' "$log")
+  [[ -n $max ]] || { echo "limited: -m auto: no successful measured run of $k in $log; give -m GB" >&2; exit 2; }
   (( max > total )) && max=$total; resv=$max
 fi
 systemctl --user set-property --runtime claude-limited.slice MemoryMax="${total}G" MemoryHigh=infinity MemorySwapMax=0 CPUWeight=50

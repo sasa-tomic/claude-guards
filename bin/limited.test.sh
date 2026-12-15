@@ -124,11 +124,16 @@ out=$(LIMITED_LOG=$log "$L" stats); rc=$?
 rm -f "$log"
 # -m auto reserves 1.1 x the script's largest measured peak + 1 GB, rounded up, from the footprint log: the reservation
 # follows the measured footprint instead of a hand guess; a script never measured is refused
-printf 't\t/d\t0\t9\t4.0\t30\t/v/python /r/a.py x\n' > "$log"
+# of the last 5 runs that exited 0 (an older 9 GB run and a 12 GB killed one do not count)
+printf 't\t/d\t0\t9\t%s\t30\t/v/python /r/a.py x\n' 9.0 1.0 4.0 1.0 1.0 1.0 > "$log"
+printf 't\t/d\t137\t9\t12.0\t12\t/v/python /r/a.py x\n' >> "$log"
+printf 't\t/d\t143\t9\t2.0\t2\t/v/python /r/k.py x\n' >> "$log"
 err=$(LIMITED_LOG=$log "$L" -m auto -- sh -c true /r/a.py 2>&1 >/dev/null); rc=$?
 [[ $rc -eq 0 && $err == *"of 6 GB"* ]] && ok "-m auto from footprint" || bad "-m auto from footprint" "rc=$rc err=$err"
 err=$(LIMITED_LOG=$log "$L" -m auto -- sh -c true /r/new.py 2>&1); rc=$?
-[[ $rc -eq 2 && $err == *"no measured run of new.py"* ]] && ok "-m auto refuses unmeasured" || bad "-m auto refuses unmeasured" "rc=$rc err=$err"
+[[ $rc -eq 2 && $err == *"no successful measured run of new.py"* ]] && ok "-m auto refuses unmeasured" || bad "-m auto refuses unmeasured" "rc=$rc err=$err"
+err=$(LIMITED_LOG=$log "$L" -m auto -- sh -c true /r/k.py 2>&1); rc=$?
+[[ $rc -eq 2 && $err == *"no successful measured run of k.py"* ]] && ok "-m auto refuses killed-only" || bad "-m auto refuses killed-only" "rc=$rc err=$err"
 rm -f "$log"
 # admission: a -m job waits while the running jobs' reservations leave no room for it, and starts when one ends; ls shows
 # the reservation and the waiting job; a job without -m reserves nothing (2026-12-14: two sessions share the machine)
