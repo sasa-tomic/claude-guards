@@ -270,13 +270,16 @@ kill "$watcher" 2>/dev/null || true
 wait "$watcher" 2>/dev/null || true
 peak=$(cat "$state/$unit.peak" 2>/dev/null || echo 0)
 [[ -f $state/$unit.max ]] && max=$(<"$state/$unit.max")  # raised by limited mem
-pgb=$(awk -v b="$peak" 'BEGIN { printf "%.1f", b / 2^30 }')
+# no --collect: a scope the kernel OOM-killed stays failed until here, so its Result says why the job died
+oom=0; [[ $(systemctl --user show "$unit.scope" -p Result --value 2>/dev/null) == oom-kill ]] && oom=1
+# an OOM-killed job needed more than its cap, so its peak is the cap: a 10 s sample misses a fork spike (2026-12-16 a
+# Pool job reached 12 GB in 27 s, sampled 1.3 GB), and the log, stats and -m auto then sized the rerun from 1.3
+pgb=$(awk -v b="$peak" -v o="$oom" -v m="$max" 'BEGIN { printf "%.1f", o ? m : b / 2^30 }')
 echo "limited: done: exit $rc after $(( EPOCHSECONDS - t0 ))s, memory peak $pgb of ${max} GB ($1)" >&2
 mkdir -p "$(dirname "$log")"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$PWD" "$rc" "$(( EPOCHSECONDS - t0 ))" "$pgb" "$max" "$*" | tr -d '\n' >> "$log"; echo >> "$log"
 if [[ -f $state/$unit.killed ]]; then echo "limited: killed: $(<"$state/$unit.killed") ($*)" >&2; rc=124; fi
-# no --collect: a scope the kernel OOM-killed stays failed until here, so its Result says why the job died
-if [[ $(systemctl --user show "$unit.scope" -p Result --value 2>/dev/null) == oom-kill ]]; then
+if (( oom )); then
   echo "limited: killed: out of memory at the ${max} GB cap; size -m from limited stats ($*)" >&2
 fi
 systemctl --user reset-failed "$unit.scope" 2>/dev/null || true
