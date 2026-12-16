@@ -47,7 +47,8 @@
 # Admission (one machine, several sessions): a job given -m GB starts only once its GB plus those of every running or
 # admitted -m job fit in the slice cap; until then it waits, with one stderr line "limited: waiting: ...". `limited ls`
 # shows each job's reserved GB and the waiting ones. A job without -m reserves nothing (tests, small tools), so size
-# every heavy job's -m from `limited stats`. A job running for LIMITED_SETTLE_S (600) s is charged 1.5 x its measured
+# every heavy job's -m from `limited stats`. First come, first served: an older waiting job's GB count as held, so later
+# smaller jobs cannot take every freed slot (2026-12-16: a 6 GB check waited 48 min behind a 4 GB sweep). A job running for LIMITED_SETTLE_S (600) s is charged 1.5 x its measured
 # peak + 1 GB (at most its -m) instead: 2026-12-15 two LightGBM jobs reserved 34 GB while using 12.6, so a 4 GB
 # walk-forward queued 13 min with 31 GB free. Its -m cap still bounds the job itself. LIMITED_STATE: state dir
 # (default $XDG_RUNTIME_DIR/limited).
@@ -179,6 +180,12 @@ admit() {
       END { b = (c > p ? c : p) + 0; if (b <= 0) { print m; exit }; g = b / 2^30 * 1.5 + 1; g = (g == int(g)) ? g : int(g) + 1
         print g < m ? g : m }')
     u=$((u + m))
+  done
+  # older waiters hold their GB (header: first come, first served)
+  for f in "$state"/*.wait; do
+    [[ -e $f && $f != "$state/$unit.wait" ]] || continue; read -r p m _ < "$f"
+    kill -0 "$p" 2>/dev/null || { rm -f "$f"; continue; }
+    [[ ! -e $state/$unit.wait || $f -ot $state/$unit.wait ]] && u=$((u + m))
   done
   (( u + resv <= total )) || { echo "$u"; return 1; }
   echo "$$ $resv $*" > "$state/$unit.cap"

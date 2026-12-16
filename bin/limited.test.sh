@@ -180,5 +180,13 @@ err=$(timeout 5 "$L" -m 2 -- true 2>&1); rc=$?
 rm -f "$LIMITED_STATE/limited-$$-1.peak"
 err=$(timeout 3 "$L" -m 2 -- true 2>&1); rc=$?
 [[ $rc -eq 124 && $err == *"reserve $gb of"* ]] && ok "unmeasured job charged its -m" || bad "unmeasured job charged its -m" "rc=$rc err=$err"
+# an older waiting job's GB count as held, so smaller later jobs cannot starve it (2026-12-16: a 6 GB #800 gate check
+# waited 48 min while 4 GB sweep fits took every freed slot); a waiter whose limited is gone does not block
+rm -f "$LIMITED_STATE/limited-$$-1.cap"; echo "$$ $((gb - 1)) older" > "$LIMITED_STATE/limited-$$-2.wait"
+err=$(timeout 3 "$L" -m 2 -- true 2>&1); rc=$?
+[[ $rc -eq 124 && $err == *"reserve $((gb - 1)) of"* ]] && ok "older waiter holds its GB" || bad "older waiter holds its GB" "rc=$rc err=$err"
+echo "999999 $((gb - 1)) gone" > "$LIMITED_STATE/limited-999999-2.wait"; rm -f "$LIMITED_STATE/limited-$$-2.wait"
+err=$(timeout 5 "$L" -m 2 -- true 2>&1); rc=$?
+[[ $rc -eq 0 && ! -e $LIMITED_STATE/limited-999999-2.wait ]] && ok "dead waiter dropped" || bad "dead waiter dropped" "rc=$rc err=$err"
 rm -rf "$LIMITED_STATE"
 rm -f "$LIMITED_LOG"; exit $fail
