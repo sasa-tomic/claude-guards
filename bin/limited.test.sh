@@ -157,16 +157,16 @@ err=$(LIMITED_LOG=$log "$L" -m auto -- sh -c true /r/k.py 2>&1); rc=$?
 [[ $rc -eq 2 && $err == *"no successful measured run of k.py"* ]] && ok "-m auto refuses killed-only" || bad "-m auto refuses killed-only" "rc=$rc err=$err"
 rm -f "$log"
 # admission: a -m job waits while the running jobs' reservations leave no room for it, and starts when one ends; ls shows
-# the reservation and the waiting job; a job without -m reserves nothing (2026-12-14: two sessions share the machine)
+# the reservation and the waiting job, its <unit>.fit the GB that fit now (idle-guard reads it); a job without -m reserves nothing (2026-12-14)
 export LIMITED_STATE=$(mktemp -d)
 "$L" -m $((gb - 1)) -i 0 -- sleep 4 2>/dev/null & a=$!
 for _ in $(seq 50); do compgen -G "$LIMITED_STATE/*.deadline" >/dev/null && break; sleep 0.2; done
 "$L" -- true 2>/dev/null; free_rc=$?
 t0=$EPOCHSECONDS; "$L" -m 2 -- true 2>"$LIMITED_STATE/b.err" & b=$!
-sleep 1.5; out=$("$L" ls)
+sleep 1.5; out=$("$L" ls); fit=$(cat "$LIMITED_STATE"/*.fit)
 wait $b; rc=$?; dt=$(( EPOCHSECONDS - t0 )); wait $a
 [[ $free_rc -eq 0 && $rc -eq 0 && $dt -ge 2 && $(<"$LIMITED_STATE/b.err") == "limited: waiting: running jobs reserve $((gb - 1)) of $gb GB, this one asks 2 GB, 1 GB fit now (true)"* \
-   && $out == *waiting*" 2    true"* && $out == *" $((gb - 1))   "*"sleep 4"* ]] && ok "admission" || bad "admission" "free=$free_rc rc=$rc dt=$dt err=$(<"$LIMITED_STATE/b.err") ls=$out"
+   && $out == *waiting*" 2    true"* && $out == *" $((gb - 1))   "*"sleep 4"* && $fit == 1 && -z $(compgen -G "$LIMITED_STATE/*.fit") ]] && ok "admission" || bad "admission" "free=$free_rc rc=$rc dt=$dt fit=$fit err=$(<"$LIMITED_STATE/b.err") ls=$out"
 # a reservation whose limited is gone does not block
 echo "999999 $gb gone" > "$LIMITED_STATE/limited-999999-0.cap"
 err=$("$L" -m 2 -- true 2>&1); rc=$?
