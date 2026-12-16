@@ -6,6 +6,7 @@
 - Uncapped heavy job: pytest or cargo test/build/bench not run under `limited` (bin/limited) can take all memory and
   freeze the machine. Checked only where limited can run (Linux with cgroup v2 and a systemd user manager) and the session is not
   already in a memory-capped unit (capped()).
+- Reservation in a foreground call: `limited -m` may queue behind other sessions' reservations and block the call.
 Literal code given to bash/sh -c, eval and ssh is checked the same way (ssh code runs elsewhere: no limited check). A command shfmt cannot parse is refused.
 Registered as `python3 -I <this> || exit 2`: any error refuses the call.
 """
@@ -40,6 +41,9 @@ pattern: a wait on it never ends, a pkill kills the caller. Add -A (--ignore-anc
 UNCAPPED = """Bash refused: pytest and cargo test/build/bench run under `limited`, which caps memory and CPU so a runaway
 job is killed instead of freezing the machine: `limited [-m GB] [-t DURATION] -- COMMAND` (options: head of
 the limited script, `command -v limited`)."""
+RESERVED_FG = """Bash refused: `limited -m` in a foreground call: the reservation queues a short job behind other sessions'
+reservations (2026-12-16: a 2 s spread check sat queued behind 64 GB of model fits). Short job: drop -m (limited's
+default cap still bounds it). Heavy job: keep -m and set run_in_background: true."""
 CAN_LIMIT = (sys.platform == "linux" and os.path.exists("/sys/fs/cgroup/cgroup.controllers")
              and os.path.exists(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent"), "systemd/private")))
 
@@ -119,6 +123,12 @@ def uncapped(args):
     return cmd == "cargo" and bool(words) and words[0] in CARGO_HEAVY
 
 
+def reserves(args):
+    """limited's own options (before `--`) ask for a memory reservation: -m GB or -mGB."""
+    opts = args[:args.index("--")] if "--" in args else args
+    return any(a and a.startswith("-m") for a in opts)
+
+
 def nested_script(cmd, args):
     """Literal code cmd hands to another shell: bash -c CODE, eval CODE..., ssh [OPTS] HOST CODE..."""
     if cmd in SHELLS:
@@ -160,6 +170,8 @@ def check(tree, background, refusals, local=True):
                 refusals.add(SELF_MATCH)
             if local and CAN_LIMIT and uncapped(args) and not capped():
                 refusals.add(UNCAPPED)
+            if cmd == "limited" and not background and reserves(args[1:]):
+                refusals.add(RESERVED_FG)
             nested = nested_script(cmd, args[1:])
             if nested:
                 check(parse(nested), background, refusals, local and cmd != "ssh")

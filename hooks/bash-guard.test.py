@@ -68,9 +68,17 @@ class BashGuard(unittest.TestCase):
         ])
 
     def test_allows_heavy_job_under_limited_light_commands_and_remote_jobs(self):
-        self.check(0, "", ["limited -m 8 -- pytest -x", "cd x && ~/bin/limited -t 2h -- cargo test", "cargo fmt",
+        self.check(0, "", ["limited -t 5m -- pytest -x","cd x && ~/bin/limited -t 2h -- cargo test", "cargo fmt",
                            "python -m pip install pytest", "grep -r pytest .", "echo cargo test",
                            "ssh h 'cd /x && pytest'", "uv run limited -- pytest"])
+
+    def test_refuses_memory_reservation_in_foreground_call(self):
+        self.check(2, "foreground call", ["limited -m 4 -- python x.py", "cd a && ~/bin/limited -m8 -t 5m -- job",
+                                          "bash -c 'limited -m 2 -- job'"])
+
+    def test_allows_reservation_in_background_and_foreground_without_one(self):
+        self.check(0, "", ["limited -m 4 -- python x.py"], background=True)
+        self.check(0, "", ["limited -t 5m -- python -m x", "limited ls", "limited -- job -m 3"])
 
     def test_heavy_job_allowed_where_limited_cannot_run(self):
         self.check(0, "", ["pytest -x", "cargo test"], env={"XDG_RUNTIME_DIR": "/nonexistent"})
