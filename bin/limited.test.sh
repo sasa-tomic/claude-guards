@@ -185,6 +185,11 @@ err=$(timeout 3 "$L" -m 2 -- true 2>&1); rc=$?
 rm -f "$LIMITED_STATE/limited-$$-1.cap"; echo "$$ $((gb - 1)) older" > "$LIMITED_STATE/limited-$$-2.wait"
 err=$(timeout 3 "$L" -m 2 -- true 2>&1); rc=$?
 [[ $rc -eq 124 && $err == *"reserve $((gb - 1)) of"* ]] && ok "older waiter holds its GB" || bad "older waiter holds its GB" "rc=$rc err=$err"
+# a job without -m reserves nothing, so it runs even when reservations exceed the cap (2026-12-16: 62 of 39 GB held)
+echo "$$ $((gb + 5)) over" > "$LIMITED_STATE/limited-$$-3.cap"
+err=$(timeout 5 "$L" -- true 2>&1); rc=$?
+[[ $rc -eq 0 && $err != *waiting* ]] && ok "job without -m never queues" || bad "job without -m never queues" "rc=$rc err=$err"
+rm -f "$LIMITED_STATE/limited-$$-3.cap"
 echo "999999 $((gb - 1)) gone" > "$LIMITED_STATE/limited-999999-2.wait"; rm -f "$LIMITED_STATE/limited-$$-2.wait"
 err=$(timeout 5 "$L" -m 2 -- true 2>&1); rc=$?
 [[ $rc -eq 0 && ! -e $LIMITED_STATE/limited-999999-2.wait ]] && ok "dead waiter dropped" || bad "dead waiter dropped" "rc=$rc err=$err"

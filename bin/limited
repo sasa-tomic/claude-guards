@@ -187,7 +187,9 @@ admit() {
     kill -0 "$p" 2>/dev/null || { rm -f "$f"; continue; }
     [[ ! -e $state/$unit.wait || $f -ot $state/$unit.wait ]] && u=$((u + m))
   done
-  (( u + resv <= total )) || { echo "$u"; return 1; }
+  # a job without -m reserves nothing, so it never queues, also when reservations exceed the cap (2026-12-16: a 0 GB
+  # cProfile run waited behind 62 GB of reservations held by 6 fits using 17.5)
+  (( resv == 0 || u + resv <= total )) || { echo "$u"; return 1; }
   echo "$$ $resv $*" > "$state/$unit.cap"
 }
 said=0
