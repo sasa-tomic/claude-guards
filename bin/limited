@@ -195,7 +195,9 @@ admit() {
 said=0
 while :; do
   { flock 9; held=$(admit "$@") && break; } 9>"$state/admit.lock"
-  (( said )) || { echo "limited: waiting: running jobs reserve $held of $total GB, this one asks $resv GB ($1)" >&2
+  # names the GB that fit now, so a waiting job is re-sized at once (2026-12-16: a 15 GB bars build sat 8 min with 9 GB
+  # free; at 1 worker under 8 GB it started at once)
+  (( said )) || { echo "limited: waiting: running jobs reserve $held of $total GB, this one asks $resv GB, $((total > held ? total - held : 0)) GB fit now ($1)" >&2
     echo "$$ $resv $*" > "$state/$unit.wait"; trap 'rm -f "$state/$unit.wait"; exit 130' INT TERM HUP; }
   said=1; sleep "${LIMITED_SAMPLE_S:-10}"
 done

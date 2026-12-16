@@ -165,7 +165,7 @@ for _ in $(seq 50); do compgen -G "$LIMITED_STATE/*.deadline" >/dev/null && brea
 t0=$EPOCHSECONDS; "$L" -m 2 -- true 2>"$LIMITED_STATE/b.err" & b=$!
 sleep 1.5; out=$("$L" ls)
 wait $b; rc=$?; dt=$(( EPOCHSECONDS - t0 )); wait $a
-[[ $free_rc -eq 0 && $rc -eq 0 && $dt -ge 2 && $(<"$LIMITED_STATE/b.err") == "limited: waiting: running jobs reserve $((gb - 1)) of $gb GB, this one asks 2 GB (true)"* \
+[[ $free_rc -eq 0 && $rc -eq 0 && $dt -ge 2 && $(<"$LIMITED_STATE/b.err") == "limited: waiting: running jobs reserve $((gb - 1)) of $gb GB, this one asks 2 GB, 1 GB fit now (true)"* \
    && $out == *waiting*" 2    true"* && $out == *" $((gb - 1))   "*"sleep 4"* ]] && ok "admission" || bad "admission" "free=$free_rc rc=$rc dt=$dt err=$(<"$LIMITED_STATE/b.err") ls=$out"
 # a reservation whose limited is gone does not block
 echo "999999 $gb gone" > "$LIMITED_STATE/limited-999999-0.cap"
