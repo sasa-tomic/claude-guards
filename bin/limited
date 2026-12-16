@@ -3,6 +3,8 @@
 # job is killed instead of freezing the machine. Needs Linux, cgroup v2 and a systemd user session.
 # usage: limited [-m GB|auto] [-t DURATION] [-i DURATION] [-c CORES] [--] cmd args...
 #        limited extend PID|UNIT DURATION    set a running job's deadline to now + DURATION (PID: any process of the job)
+#        limited mem PID|UNIT GB             set a running job's memory cap and reservation to GB (a sibling near its cap
+#                                            is raised in place instead of being OOM-killed and rerun)
 #        limited ls                          running jobs: unit, pid, elapsed, time left, cores, command
 #        limited stats                       finished jobs per script: runs, median and max seconds, max memory peak
 #   -m GB        memory cap of this job (default: 65% of MemTotal, the cap of all jobs together; at most that)
@@ -67,14 +69,34 @@ secs() {
   case ${BASH_REMATCH[2]} in s) echo "$n" ;; m) echo $((n * 60)) ;; h) echo $((n * 3600)) ;; d) echo $((n * 86400)) ;; esac
 }
 
+# the running job's unit from a PID of any of its processes or a unit name; exits 1 when there is none
+jobunit() {
+  local unit=$1
+  if [[ $1 =~ ^[0-9]+$ ]]; then
+    unit=$(sed -n 's|.*/\(limited-[0-9]*-[0-9]*\)\.scope$|\1|p' "/proc/$1/cgroup" 2>/dev/null) || true
+    [[ -n $unit ]] || { echo "limited: process $1 is not in a limited job" >&2; exit 1; }
+  fi
+  [[ -f $state/$unit.deadline ]] || { echo "limited: no running job $unit" >&2; exit 1; }
+  echo "$unit"
+}
+
+if [[ ${1:-} == mem ]]; then
+  [[ $# -eq 3 && $3 =~ ^[0-9]+$ ]] && (( $3 <= total )) || { echo "usage: limited mem PID|UNIT GB (GB up to $total)" >&2; exit 2; }
+  unit=$(jobunit "$2") || exit 1
+  systemctl --user set-property --runtime "$unit.scope" MemoryMax="$3G" MemorySwapMax=0
+  if [[ -f $state/$unit.cap ]]; then  # a job without -m reserves nothing
+    read -r p _ cmd < "$state/$unit.cap"
+    echo "$p $3 $cmd" > "$state/$unit.cap.tmp" && touch -r "$state/$unit.cap" "$state/$unit.cap.tmp" && mv "$state/$unit.cap.tmp" "$state/$unit.cap"
+  fi
+  echo "$3" > "$state/$unit.max"
+  echo "limited: $unit memory cap $3 GB"
+  exit 0
+fi
+
 if [[ ${1:-} == extend ]]; then
   [[ $# -eq 3 ]] || { echo "usage: limited extend PID|UNIT DURATION" >&2; exit 2; }
   s=$(secs "$3") || exit 2
-  if [[ $2 =~ ^[0-9]+$ ]]; then
-    unit=$(sed -n 's|.*/\(limited-[0-9]*-[0-9]*\)\.scope$|\1|p' "/proc/$2/cgroup" 2>/dev/null) || true
-    [[ -n $unit ]] || { echo "limited: process $2 is not in a limited job" >&2; exit 1; }
-  else unit=$2; fi
-  [[ -f $state/$unit.deadline ]] || { echo "limited: no running job $unit" >&2; exit 1; }
+  unit=$(jobunit "$2") || exit 1
   (( s < 0 )) && d=-1 || d=$((EPOCHSECONDS + s))
   echo "$d" > "$state/$unit.deadline.tmp" && mv "$state/$unit.deadline.tmp" "$state/$unit.deadline"
   echo "limited: $unit deadline $( (( d < 0 )) && echo infinity || date -d "@$d" '+%F %T %Z')"
@@ -238,6 +260,7 @@ while kill -0 "$job" 2>/dev/null; do wait "$job" || rc=$?; done
 kill "$watcher" 2>/dev/null || true
 wait "$watcher" 2>/dev/null || true
 peak=$(cat "$state/$unit.peak" 2>/dev/null || echo 0)
+[[ -f $state/$unit.max ]] && max=$(<"$state/$unit.max")  # raised by limited mem
 pgb=$(awk -v b="$peak" 'BEGIN { printf "%.1f", b / 2^30 }')
 echo "limited: done: exit $rc after $(( EPOCHSECONDS - t0 ))s, memory peak $pgb of ${max} GB ($1)" >&2
 mkdir -p "$(dirname "$log")"
@@ -248,6 +271,6 @@ if [[ $(systemctl --user show "$unit.scope" -p Result --value 2>/dev/null) == oo
   echo "limited: killed: out of memory at the ${max} GB cap; size -m from limited stats ($*)" >&2
 fi
 systemctl --user reset-failed "$unit.scope" 2>/dev/null || true
-rm -f "$state/$unit".{deadline,info,killed,peak,cap}
+rm -f "$state/$unit".{deadline,info,killed,peak,cap,max}
 exit "$rc"
 }

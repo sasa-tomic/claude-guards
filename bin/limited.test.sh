@@ -27,6 +27,21 @@ rm -f "$f" "$f.err"
 err=$("$L" extend 1 1h 2>&1); rc=$?
 [[ $rc -eq 1 && $err == *"not in a limited job"* ]] && ok "extend refuses foreign pid" || bad "extend refuses foreign pid" "rc=$rc err=$err"
 
+# mem raises a running job's cap and its reservation together; the done line reports the new cap (2026-12-16: a #800 fit
+# was OOM-killed at -m 4 while its siblings ran at 3.6-4.2 GB; raising them meant a hand edit of the scope and .cap)
+f=$(mktemp)
+"$L" -m 1 -t 1m -i 0 -- sh -c 'echo $$ > '"$f"'; sleep 2' 2>"$f.err" & lp=$!
+for _ in $(seq 50); do [[ -s $f ]] && break; sleep 0.2; done
+unit=$(sed -n 's|.*/\(limited-[0-9]*-[0-9]*\)\.scope$|\1|p' "/proc/$(<"$f")/cgroup")
+out=$("$L" mem "$(<"$f")" 2); mrc=$?
+cap=$(systemctl --user show "$unit.scope" -p MemoryMax --value); read -r _ resv _ < "$LIMITED_STATE/$unit.cap"
+wait $lp
+[[ $mrc -eq 0 && $out == *"$unit memory cap 2 GB"* && $cap -eq $((2 << 30)) && $resv -eq 2 && $(<"$f.err") == *"of 2 GB"* ]] \
+  && ok "mem" || bad "mem" "mrc=$mrc out=$out cap=$cap resv=$resv err=$(<"$f.err")"
+rm -f "$f" "$f.err"
+err=$("$L" mem 1 2 2>&1); rc=$?
+[[ $rc -eq 1 && $err == *"not in a limited job"* ]] && ok "mem refuses foreign pid" || bad "mem refuses foreign pid" "rc=$rc err=$err"
+
 # a deadline warning comes before the deadline kill, naming the extend command
 err=$("$L" -t 4s -i 0 -- sleep 60 2>&1 >/dev/null); rc=$?
 [[ $rc -eq 124 && $err == *"deadline in "*"limited extend"*"past its deadline"* ]] && ok "deadline warning" || bad "deadline warning" "rc=$rc err=$err"
