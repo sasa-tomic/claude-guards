@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run a command in a memory/CPU-capped transient systemd scope; every descendant process shares the caps, so a runaway
-# job is killed instead of freezing the machine. Needs Linux, cgroup v2 and a systemd user session.
+# job is killed instead of freezing the machine. Needs Linux, cgroup v2 and a systemd (254 or later) user session.
 # usage: limited [-m GB|auto] [-t DURATION] [-i DURATION] [-c CORES] [--] cmd args...
+#        limited -q -- cmd args...          only the caps (default size), for bash-guard's automatic prefix
 #        limited extend PID|UNIT DURATION    set a running job's deadline to now + DURATION (PID: any process of the job)
 #        limited mem PID|UNIT GB             set a running job's memory cap and reservation to GB (a sibling near its cap
 #                                            is raised in place instead of being OOM-killed and rerun)
@@ -18,6 +19,9 @@
 #   -i DURATION  idle kill (default $LIMITED_IDLE or 0 = off): kill the job when its whole process tree used < CORES
 #                over the last DURATION, so a stalled job ends with exit 124 instead of waiting unseen.
 #   -c CORES     stall threshold of the idle kill and the cpu warning (default 0.05 cores)
+#   -q           limited replaces itself with the job (exec), so PID, signals, exit code and output are the job's own. Hence
+#                no deadline, idle kill, reservation, `limited ls`, message (an OOM kill is a bare exit 137) or LIMITED_LOG
+#                row. In Claude Code's sandbox, which cannot reach systemd, the job runs uncapped.
 # At exit one stderr line "limited: done: exit RC after Ns, memory peak X of M GB (cmd)": the measured footprint for
 # sizing parallel jobs (peak sampled every LIMITED_SAMPLE_S; 0.0 for a job shorter than one sample). The peak leaves out
 # page cache (memory.current minus active/inactive file pages), which the kernel drops under the cap instead of killing:
@@ -138,7 +142,8 @@ if [[ ${1:-} == stats ]]; then
   exit 0
 fi
 
-max=$total resv=0 runtime=1h idle=${LIMITED_IDLE:-0} floor=0.05
+max=$total resv=0 runtime=1h idle=${LIMITED_IDLE:-0} floor=0.05 quiet=0
+[[ ${1:-} == -q && ${2:-} == -- ]] && { quiet=1; shift; }
 while [[ ${1:-} == -[mtic] ]]; do
   case $1 in
     -m) [[ ${2:-} =~ ^([0-9]+|auto)$ ]] && { [[ $2 == auto ]] || (( $2 <= total )); } || { echo "limited: -m needs integer GB up to $total (65% of MemTotal) or auto" >&2; exit 2; }; max=$2 resv=$2 ;;
@@ -150,7 +155,8 @@ while [[ ${1:-} == -[mtic] ]]; do
 done
 [[ $idle == 0 ]] || { secs "$idle" >/dev/null && [[ $idle != infinity ]]; } || { echo "limited: -i (or LIMITED_IDLE) needs a duration or 0" >&2; exit 2; }
 [[ ${1:-} == -- ]] && shift
-[[ $# -gt 0 ]] || { echo "usage: limited [-m GB|auto] [-t DURATION] [-i DURATION] [-c CORES] [--] cmd args..." >&2; exit 2; }
+[[ $# -gt 0 && $1 != -q ]] || { echo "usage: limited [-q | -m GB|auto] [-t DURATION] [-i DURATION] [-c CORES] [--] cmd args... (-q: alone, then --)" >&2; exit 2; }
+(( quiet )) && [[ -n ${SANDBOX_RUNTIME:-} ]] && exec "$@"
 if [[ $max == auto ]]; then
   k=$(awk -v c="$*" "$KEY"'BEGIN { print key(c) }')
   max=$( [[ -f $log ]] && awk -F'\t' -v k="$k" "$KEY"'key($7) == k && $3 == 0 { v[++n] = $5 }
@@ -159,6 +165,13 @@ if [[ $max == auto ]]; then
   (( max > total )) && max=$total; resv=$max
 fi
 systemctl --user set-property --runtime claude-limited.slice MemoryMax="${total}G" MemoryHigh=infinity MemorySwapMax=0 CPUWeight=50
+export OMP_WAIT_POLICY=${OMP_WAIT_POLICY:-PASSIVE} NUMPY_MADVISE_HUGEPAGE=${NUMPY_MADVISE_HUGEPAGE:-0} \
+  GLIBC_TUNABLES=${GLIBC_TUNABLES:-glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=536870912}
+# --description: the default is the command line, which systemd writes to the journal with any secret in it
+scope=(systemd-run --user --scope --quiet --expand-environment=no --slice=claude-limited.slice --description=limited
+  -p MemoryMax="${max}G" -p MemorySwapMax=0 -p OOMPolicy=kill -p CPUQuota=$(( (ncpu > 3 ? ncpu - 2 : 1) * 100 ))%
+  -p CPUWeight=50 -p TasksMax=2048)
+(( quiet )) && exec "${scope[@]}" --collect -- choom -n 1000 -- "$@"
 sample=${LIMITED_SAMPLE_S:-10}
 settle=${LIMITED_SETTLE_S:-600}
 [[ $idle == 0 ]] && iwin=0 || iwin=$(secs "$idle")
@@ -226,21 +239,22 @@ stop() { echo "$1" > "$state/$unit.killed"; systemctl --user stop "$unit.scope" 
 
 # Enforce the deadline and the idle kill, warn about cpu use, until the job ends.
 watch() {
-  local pid=$1 cmd=$2 s=() line d keep n0 warned=0 job idl mark=1 since
+  local pid=$1 cmd=$2 s=() line d keep n0 warned=0 job idl mark=1 since nap
+  exec {nap}<> <(:)  # never readable: `read -t` sleeps without a child that outlives the job and holds the caller's pipes
   keep=$(( iwin / sample + 1 ))
   # baseline at launch: the new scope has used no cpu yet
   since=$(probe 0)
   while kill -0 "$pid" 2>/dev/null; do
-    sleep "$sample" </dev/null >/dev/null 2>&1
+    read -rt "$sample" -u "$nap" || true
     d=$(<"$state/$unit.deadline")
     (( d < 0 || EPOCHSECONDS < d )) || { stop "past its deadline ($runtime, or as extended); extend it with: limited extend $pid DURATION"; return; }
     if (( d > 0 && warned != d && d - EPOCHSECONDS <= (rt / 2 < 600 ? rt / 2 : 600) )); then
       echo "limited: deadline in $(( d - EPOCHSECONDS ))s; extend it with: limited extend $pid DURATION ($cmd)" >&2; warned=$d
     fi
     # peak = largest sampled usage without page cache (header); kept in a file, the scope is gone at exit
-    awk -v c="$(<"$cg/memory.current")" -v p="$(cat "$state/$unit.peak" 2>/dev/null || echo 0)" \
-      '$1 ~ /^(in)?active_file$/ { c -= $2 } END { print (c > p ? c : p) }' "$cg/memory.stat" > "$state/$unit.peak.tmp" 2>/dev/null &&
-      mv "$state/$unit.peak.tmp" "$state/$unit.peak"
+    { awk -v c="$(<"$cg/memory.current")" -v p="$(cat "$state/$unit.peak" 2>/dev/null || echo 0)" \
+      '$1 ~ /^(in)?active_file$/ { c -= $2 } END { print (c > p ? c : p) }' "$cg/memory.stat" > "$state/$unit.peak.tmp" &&
+      mv "$state/$unit.peak.tmp" "$state/$unit.peak"; } 2>/dev/null  # the scope is gone once the job ended
     line=$(probe) || continue
     s+=("$line"); (( ${#s[@]} <= keep )) || s=("${s[@]: -$keep}")
     n0=$(( ${#s[@]} - 1 - iwin / sample ))
@@ -256,20 +270,19 @@ watch() {
   done
 }
 
-export OMP_WAIT_POLICY=${OMP_WAIT_POLICY:-PASSIVE} NUMPY_MADVISE_HUGEPAGE=${NUMPY_MADVISE_HUGEPAGE:-0} \
-  GLIBC_TUNABLES=${GLIBC_TUNABLES:-glibc.malloc.mmap_threshold=268435456:glibc.malloc.trim_threshold=536870912}
-systemd-run --user --scope --quiet --expand-environment=no --slice=claude-limited.slice --unit="$unit" \
-  -p MemoryMax="${max}G" -p MemorySwapMax=0 -p OOMPolicy=kill -p CPUQuota=$(( (ncpu > 3 ? ncpu - 2 : 1) * 100 ))% \
-  -p CPUWeight=50 -p TasksMax=2048 -- choom -n 1000 -- "$@" <&0 &
+# The job stays in limited's process group so that it can read the terminal; a signal to that whole group (Ctrl-C) therefore
+# reaches it twice, its own and the forwarded one.
+# bash starts a `&` job with SIGINT and SIGQUIT ignored: reset them, or `timeout -s INT` in the job has no effect.
+# pdeathsig: a SIGKILL of limited (`job & kill -9 $!`) cannot be forwarded, so the kernel kills the job with it.
+{ trap - INT QUIT; exec setpriv --pdeathsig KILL "${scope[@]}" --unit="$unit" -- choom -n 1000 -- "$@"; } <&0 &
 job=$! t0=$EPOCHSECONDS
 echo "$job $EPOCHSECONDS $*" > "$state/$unit.info"
-trap 'kill -TERM $job 2>/dev/null' INT TERM HUP
+for s in HUP INT QUIT TERM USR1 USR2; do trap "got=1; kill -$s $job 2>/dev/null || true" "$s"; done  # || true: the job may be gone
 watch "$job" "$1" &
 watcher=$!
-rc=0
-wait "$job" || rc=$?
-# a trapped signal interrupts wait while the job still runs down: wait again for its real exit code
-while kill -0 "$job" 2>/dev/null; do wait "$job" || rc=$?; done
+# a forwarded signal interrupts wait (rc 128 + signal): wait again for the job's own exit code. 2>/dev/null: bash reports
+# a job killed by a signal with this script's source line
+while got=0 rc=0; wait "$job" 2>/dev/null || rc=$?; (( got )); do :; done
 kill "$watcher" 2>/dev/null || true
 wait "$watcher" 2>/dev/null || true
 peak=$(cat "$state/$unit.peak" 2>/dev/null || echo 0)

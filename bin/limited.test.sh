@@ -62,6 +62,54 @@ err=$("$L" -i 2s -- timeout 5 sh -c 'while :; do :; done' 2>&1 >/dev/null); rc=$
 err=$("$L" -- sh -c 'exit 7' 2>&1 >/dev/null); rc=$?
 [[ $rc -eq 7 && $err == "limited: done: exit 7 after "*"s, memory peak 0.0 of "*" GB (sh)" ]] && ok "exit code passthrough, done line" || bad "exit code passthrough, done line" "rc=$rc err=$err"
 
+# -q: the job replaces limited (same PID, so signals and exit code are its own) under the caps; its command line stays out
+# of the log, the output and the unit description (which goes to the journal); no other option goes with -q
+n=$(wc -l < "$LIMITED_LOG"); f=$(mktemp)
+"$L" -q -- sh -c 'echo $$ > "$1"; exec sleep 60' x "$f" 2>"$f.err" & lp=$!
+for _ in $(seq 50); do [[ -s $f ]] && break; sleep 0.1; done
+cg=$(sed -n 's/^0:://p' "/proc/$lp/cgroup"); desc=$(systemctl --user show "$(basename "$cg")" -p Description --value)
+max=$(<"/sys/fs/cgroup$cg/memory.max"); kill $lp; wait $lp; rc=$?
+[[ $(<"$f") -eq $lp && $cg == */claude-limited.slice/* && $max -gt 0 && $desc == limited && $rc -eq 143 && ! -s $f.err \
+   && $(wc -l < "$LIMITED_LOG") -eq $n ]] && ok "quiet" || bad "quiet" "job=$(<"$f") lp=$lp cg=$cg max=$max desc=$desc rc=$rc err=$(<"$f.err")"
+rm -f "$f" "$f.err"
+"$L" -q -m 1 -- true 2>/dev/null; rc=$?; "$L" -m 1 -q -- true 2>/dev/null; rc2=$?
+[[ $rc -eq 2 && $rc2 -eq 2 ]] && ok "quiet takes no option" || bad "quiet takes no option" "rc=$rc rc2=$rc2"
+
+# in Claude Code's sandbox (no systemd) -q runs the job uncapped; without -q limited fails
+err=$(SANDBOX_RUNTIME=1 XDG_RUNTIME_DIR=/nonexistent "$L" -q -- sh -c 'echo "$1"; exit 3' x 'a b' 2>&1); rc=$?
+SANDBOX_RUNTIME=1 XDG_RUNTIME_DIR=/nonexistent DBUS_SESSION_BUS_ADDRESS= "$L" -- true 2>/dev/null; rc2=$?
+[[ $rc -eq 3 && $err == "a b" && $rc2 -ne 0 ]] && ok "sandbox" || bad "sandbox" "rc=$rc err=$err rc2=$rc2"
+
+# each signal reaches the job as that signal and the job's own exit code comes back, also 0 (env: bash starts a `&` command with SIGINT and SIGQUIT ignored); SIGKILL of
+# limited kills the job too
+f=$(mktemp)
+for s in HUP:42 INT:0 QUIT:42 TERM:0 USR1:42 USR2:0; do
+  : > "$f"; want=${s#*:} s=${s%:*}
+  env --default-signal "$L" -- bash -c 'trap "exit $3" $1; echo $$ > "$2"; for _ in $(seq 50); do sleep 0.1; done' x $s "$f" $want 2>/dev/null & lp=$!
+  for _ in $(seq 50); do [[ -s $f ]] && break; sleep 0.1; done
+  kill -$s $lp; wait $lp; rc=$?
+  [[ $rc -eq $want ]] && ok "forwards SIG$s" || bad "forwards SIG$s" "rc=$rc"
+done
+: > "$f"
+"$L" -- bash -c 'echo $$ > "$1"; exec sleep 60' x "$f" & lp=$!
+for _ in $(seq 50); do [[ -s $f ]] && break; sleep 0.1; done
+kill -KILL $lp; wait $lp 2>/dev/null
+for _ in $(seq 20); do kill -0 "$(<"$f")" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$(<"$f")" 2>/dev/null && bad "SIGKILL kills the job" "pid $(<"$f") lives" || ok "SIGKILL kills the job"
+rm -f "$f"
+
+# a signal that arrives while limited cleans up after the job changes neither the exit code nor the cleanup
+shim=$(mktemp -d) late=$(mktemp -d)
+printf '#!/bin/bash\n[[ $* == *" show "*Result* ]] && kill -TERM "$LATE"\nexec %s "$@"\n' "$(command -v systemctl)" > "$shim/systemctl"; chmod +x "$shim/systemctl"
+LIMITED_STATE=$late bash -c 'export LATE=$$ PATH="$1:$PATH"; exec "$2" -- true' x "$shim" "$L" 2>/dev/null; rc=$?
+left=$(ls "$late" | grep -v "^admit.lock$")  # the lock is permanent
+[[ $rc -eq 0 && -z $left ]] && ok "late signal" || bad "late signal" "rc=$rc left=$left"
+rm -r "$shim" "$late"
+
+# nothing of limited outlives the job and holds the caller's pipe open (a sampling `sleep` did, up to one sample)
+t0=$EPOCHSECONDS; LIMITED_SAMPLE_S=8 "$L" -- true 3>&1 2>/dev/null | cat; dt=$(( EPOCHSECONDS - t0 ))
+[[ $dt -lt 5 ]] && ok "no leftover process" || bad "no leftover process" "dt=$dt"
+
 # a raised floor kills a job that uses less than it
 err=$("$L" -i 3s -c 2 -- timeout 30 sh -c 'while :; do :; done' 2>&1 >/dev/null); rc=$?
 [[ $rc -eq 124 && $err == *"idle:"*"floor 2"* ]] && ok "idle floor" || bad "idle floor" "rc=$rc err=$err"
@@ -128,7 +176,7 @@ rm -rf "$d"
 # a job the kernel kills at its -m cap says so, exit 137 (2026-12-15: a walk-forward OOM-killed at 12 of 12 GB ended with
 # only "exit 143" and a broken-pipe trace, and was taken for a code failure)
 err=$("$L" -m 1 -- python3 -c "b = bytearray(3 * 2**30)" 2>&1 >/dev/null); rc=$?
-[[ $rc -eq 137 && $err == *"memory peak 1.0 of 1 GB"*"limited: killed: out of memory at the 1 GB cap"*"limited stats"* ]] && ok "oom kill reported" || bad "oom kill reported" "rc=$rc err=$err"
+[[ $rc -eq 137 && $err != *"limited: line"* && $err == *"memory peak 1.0 of 1 GB"*"limited: killed: out of memory at the 1 GB cap"*"limited stats"* ]] && ok "oom kill reported" || bad "oom kill reported" "rc=$rc err=$err"
 # every finished job appends one row to LIMITED_LOG (end time, cwd, exit, seconds, peak GB, cap GB, full command): footprints
 # survive drivers that keep only stdout (2026-12-14: 18 of 20 recent result files had lost the done line)
 log=$(mktemp); rm -f "$log"
